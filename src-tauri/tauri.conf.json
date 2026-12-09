@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Krypto",
+  "version": "1.0.0",
+  "identifier": "com.krisstian.krypto",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:41000",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Krypto",
+        "width": 1000,
+        "height": 700,
+        "minWidth": 820,
+        "minHeight": 560,
+        "center": true,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "visible": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY2QTMxRjBDRDFCQjFBNDMKUldSREdydlJEQitqWnJ4Zi9EeVA3ckk3aWpZWXJQSWRRclNiSHk3TSttSjhpQ2RaUHAyU1VhSzgK",
+      "endpoints": [
+        "https://github.com/krisstianseyer/krypto/releases/latest/download/latest.json"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "publisher": "Krisstian Vega-Seyer",
+    "category": "Utility",
+    "shortDescription": "Store and organize crypto addresses.",
+    "longDescription": "Krypto keeps an unlimited local address book for dozens of chains, with memo and destination tag support, strict validation, QR codes, tags, favorites, and JSON or CSV backup.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

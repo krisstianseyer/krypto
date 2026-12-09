@@ -1,0 +1,430 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { CustomChain } from "./chains";
+import type { UpdateStatus } from "./updater";
+
+export interface Address {
+  id: string;
+  label: string;
+  address: string;
+  chainId: string;
+  chainName: string;
+  symbol: string;
+  network: string;
+  memo: string;
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastUsedAt: string | null;
+  useCount: number;
+}
+
+export interface AddressInput {
+  id?: string | null;
+  label: string;
+  address: string;
+  chainId: string;
+  chainName: string;
+  symbol: string;
+  network: string;
+  memo: string;
+  notes: string;
+  tags: string[];
+  favorite: boolean;
+}
+
+export interface ImportResult {
+  imported: number;
+  skipped: number;
+}
+
+export interface WindowState {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
+export type ThemeMode = "light" | "dark" | "system";
+
+export interface Settings {
+  autoUpdate: boolean;
+  updateIntervalSeconds: number;
+  autoStart: boolean;
+  minimizeToTray: boolean;
+  theme: ThemeMode;
+  accent: string;
+  fontFamily: string;
+  fontScale: number;
+  zoom: number;
+  clearClipboard: boolean;
+  clearClipboardSeconds: number;
+  customChains: CustomChain[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  autoUpdate: true,
+  updateIntervalSeconds: 21600,
+  autoStart: false,
+  minimizeToTray: false,
+  theme: "system",
+  accent: "",
+  fontFamily: "Verdana",
+  fontScale: 1,
+  zoom: 1,
+  clearClipboard: false,
+  clearClipboardSeconds: 30,
+  customChains: [],
+};
+
+export const MIN_UPDATE_INTERVAL_SECONDS = 15 * 60;
+export const MAX_UPDATE_INTERVAL_SECONDS = 30 * 24 * 60 * 60;
+export const MIN_CLIPBOARD_SECONDS = 10;
+export const MAX_CLIPBOARD_SECONDS = 300;
+
+export const UNIT_OPTIONS = [
+  { label: "minutes", seconds: 60 },
+  { label: "hours", seconds: 3600 },
+  { label: "days", seconds: 86400 },
+] as const;
+
+export function splitInterval(totalSeconds: number): { value: number; unit: number } {
+  const seconds = Math.max(1, Math.round(totalSeconds));
+  for (const unit of [86400, 3600, 60]) {
+    if (seconds % unit === 0) return { value: seconds / unit, unit };
+  }
+  return { value: seconds, unit: 1 };
+}
+
+export function unitLabel(unit: number): string {
+  return UNIT_OPTIONS.find((option) => option.seconds === unit)?.label ?? "seconds";
+}
+
+export function describeInterval(totalSeconds: number): string {
+  const { value, unit } = splitInterval(totalSeconds);
+  const label = unitLabel(unit);
+  return `${value} ${value === 1 ? label.slice(0, -1) : label}`;
+}
+
+export const APP_NAME = "Krypto";
+export const REPO_URL = "https://github.com/krisstianseyer/krypto";
+export const REPO_LABEL = "github.com/krisstianseyer/krypto";
+export const KO_FI_URL = "https://ko-fi.com/krisstian";
+
+export const FONT_OPTIONS = [
+  "Verdana",
+  "Inter",
+  "Segoe UI",
+  "Tahoma",
+  "Trebuchet MS",
+  "Georgia",
+  "Consolas",
+  "Cascadia Mono",
+] as const;
+
+export const ACCENT_OPTIONS: { label: string; value: string }[] = [
+  { label: "Default", value: "" },
+  { label: "Blue", value: "#2f6fed" },
+  { label: "Teal", value: "#0d9488" },
+  { label: "Green", value: "#15803d" },
+  { label: "Violet", value: "#7c3aed" },
+  { label: "Rose", value: "#e11d48" },
+  { label: "Amber", value: "#b45309" },
+];
+
+export const FONT_SCALE_OPTIONS = [
+  { label: "Small", value: 0.9 },
+  { label: "Normal", value: 1 },
+  { label: "Large", value: 1.12 },
+  { label: "X-Large", value: 1.25 },
+] as const;
+
+export const isTauri = "__TAURI_INTERNALS__" in window;
+
+export async function listAddresses(): Promise<Address[]> {
+  if (isTauri) return invoke<Address[]>("list_addresses");
+  return previewAddresses();
+}
+
+export async function saveAddress(input: AddressInput): Promise<Address> {
+  if (isTauri) return invoke<Address>("save_address", { input });
+  return previewSave(input);
+}
+
+export async function deleteAddress(id: string): Promise<void> {
+  if (isTauri) return invoke("delete_address", { id });
+  previewDelete(id);
+}
+
+export async function recordUse(id: string): Promise<Address | null> {
+  if (isTauri) return invoke<Address | null>("record_use", { id });
+  return previewUse(id);
+}
+
+export async function importAddresses(entries: AddressInput[]): Promise<ImportResult> {
+  if (isTauri) return invoke<ImportResult>("import_addresses", { entries });
+  return previewImport(entries);
+}
+
+export async function loadSettings(): Promise<Settings> {
+  if (isTauri) {
+    const stored = await invoke<Partial<Settings>>("load_settings");
+    return normalizeSettings({ ...DEFAULT_SETTINGS, ...stored });
+  }
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) return normalizeSettings({ ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) });
+  } catch {
+    /* fall back to defaults */
+  }
+  return { ...DEFAULT_SETTINGS };
+}
+
+export async function saveSettings(settings: Settings): Promise<Settings> {
+  const normalized = normalizeSettings(settings);
+  if (isTauri) return invoke<Settings>("save_settings", { settings: normalized });
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+  return normalized;
+}
+
+function normalizeSettings(settings: Settings): Settings {
+  return {
+    ...settings,
+    updateIntervalSeconds: Math.min(
+      MAX_UPDATE_INTERVAL_SECONDS,
+      Math.max(MIN_UPDATE_INTERVAL_SECONDS, Math.round(settings.updateIntervalSeconds || 21600)),
+    ),
+    clearClipboardSeconds: Math.min(
+      MAX_CLIPBOARD_SECONDS,
+      Math.max(MIN_CLIPBOARD_SECONDS, Math.round(settings.clearClipboardSeconds || 30)),
+    ),
+    fontScale: Math.min(1.25, Math.max(0.9, settings.fontScale || 1)),
+    zoom: Math.min(1.8, Math.max(0.8, settings.zoom || 1)),
+    customChains: Array.isArray(settings.customChains) ? settings.customChains : [],
+  };
+}
+
+export async function getWindowState(): Promise<WindowState | null> {
+  if (!isTauri) return null;
+  return invoke<WindowState | null>("get_window_state");
+}
+
+export async function readTextFile(path: string): Promise<string> {
+  return invoke<string>("read_text_file", { path });
+}
+
+export async function writeTextFile(path: string, content: string): Promise<void> {
+  return invoke("write_text_file", { path, content });
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (isTauri) {
+      const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
+      await writeText(text);
+    } else {
+      await navigator.clipboard.writeText(text);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function readClipboard(): Promise<string | null> {
+  try {
+    if (isTauri) {
+      const { readText } = await import("@tauri-apps/plugin-clipboard-manager");
+      return await readText();
+    }
+    return await navigator.clipboard.readText();
+  } catch {
+    return null;
+  }
+}
+
+export async function openExternal(url: string): Promise<void> {
+  if (isTauri) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener");
+}
+
+export async function openRepo(): Promise<void> {
+  await openExternal(REPO_URL);
+}
+
+export async function openKoFi(): Promise<void> {
+  await openExternal(KO_FI_URL);
+}
+
+export async function pickSavePath(defaultPath: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return save({ defaultPath, filters: fileFilters(defaultPath) });
+}
+
+export async function pickOpenPath(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: "Krypto backup", extensions: ["json", "csv"] },
+      { name: "JSON", extensions: ["json"] },
+      { name: "CSV", extensions: ["csv"] },
+    ],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+function fileFilters(defaultPath: string) {
+  if (defaultPath.toLowerCase().endsWith(".csv")) {
+    return [{ name: "CSV", extensions: ["csv"] }];
+  }
+  return [{ name: "JSON", extensions: ["json"] }];
+}
+
+export function relativeTime(iso: string | null): string {
+  if (!iso) return "never";
+  const then = new Date(iso).getTime();
+  if (Number.isNaN(then)) return "never";
+  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+  if (seconds < 45) return "just now";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.round(hours / 24);
+  if (days < 7) return `${days} d ago`;
+  return new Date(then).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export function fullDate(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return count === 1 ? singular : pluralForm;
+}
+
+export function updateLabel(status: UpdateStatus, version: string, progress: number): string {
+  switch (status) {
+    case "checking":
+      return "Checking for updates…";
+    case "current":
+      return "You are on the latest version.";
+    case "available":
+      return `Version ${version} is available.`;
+    case "downloading":
+      return `Downloading version ${version}… ${progress}%`;
+    case "ready":
+      return `Version ${version} is downloaded. Restart to apply it.`;
+    case "error":
+      return "Could not check for updates. Try again later.";
+    default:
+      return "Krypto checks GitHub Releases for new versions.";
+  }
+}
+
+/* Browser-only preview storage so the interface can be reviewed without Tauri. */
+
+const ADDRESS_KEY = "krypto:addresses";
+const SETTINGS_KEY = "krypto:settings";
+
+function readPreview(): Address[] {
+  try {
+    const raw = localStorage.getItem(ADDRESS_KEY);
+    return raw ? (JSON.parse(raw) as Address[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writePreview(entries: Address[]): void {
+  localStorage.setItem(ADDRESS_KEY, JSON.stringify(entries));
+}
+
+function previewAddresses(): Address[] {
+  return readPreview();
+}
+
+function previewSave(input: AddressInput): Address {
+  const entries = readPreview();
+  const now = new Date().toISOString();
+  if (input.id) {
+    const index = entries.findIndex((entry) => entry.id === input.id);
+    if (index < 0) throw new Error("Address not found.");
+    const next: Address = { ...entries[index], ...input, id: input.id, updatedAt: now };
+    entries[index] = next;
+    writePreview(entries);
+    return next;
+  }
+  const next: Address = {
+    ...input,
+    id: crypto.randomUUID(),
+    createdAt: now,
+    updatedAt: now,
+    lastUsedAt: null,
+    useCount: 0,
+  };
+  entries.unshift(next);
+  writePreview(entries);
+  return next;
+}
+
+function previewDelete(id: string): void {
+  writePreview(readPreview().filter((entry) => entry.id !== id));
+}
+
+function previewUse(id: string): Address | null {
+  const entries = readPreview();
+  const entry = entries.find((item) => item.id === id);
+  if (!entry) return null;
+  entry.lastUsedAt = new Date().toISOString();
+  entry.useCount += 1;
+  writePreview(entries);
+  return entry;
+}
+
+function previewImport(entries: AddressInput[]): ImportResult {
+  const existing = readPreview();
+  const keys = new Set(
+    existing.map((entry) => `${entry.chainId}:${entry.address.toLowerCase()}`),
+  );
+  let imported = 0;
+  let skipped = 0;
+  for (const entry of entries) {
+    const key = `${entry.chainId}:${entry.address.toLowerCase()}`;
+    if (keys.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    keys.add(key);
+    imported += 1;
+    existing.unshift({
+      ...entry,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastUsedAt: null,
+      useCount: 0,
+    });
+  }
+  writePreview(existing);
+  return { imported, skipped };
+}

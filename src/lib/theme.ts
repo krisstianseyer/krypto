@@ -1,0 +1,66 @@
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { isTauri, type Settings, type ThemeMode } from "./api";
+
+export const MIN_ZOOM = 0.8;
+export const MAX_ZOOM = 1.8;
+
+export function resolveTheme(mode: ThemeMode): "light" | "dark" {
+  if (mode === "system") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return mode;
+}
+
+export function clampZoom(value: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
+}
+
+export async function applyZoom(zoom: number): Promise<void> {
+  const value = clampZoom(zoom);
+  if (isTauri) {
+    try {
+      await getCurrentWebview().setZoom(value);
+      return;
+    } catch {
+      /* fall back to CSS zoom below */
+    }
+  }
+  document.documentElement.style.zoom = String(value);
+}
+
+export async function applyAppearance(settings: Settings): Promise<void> {
+  const root = document.documentElement;
+  const mode = resolveTheme(settings.theme);
+  const dark = mode === "dark";
+  const accent = settings.accent || (dark ? "#ECEDEF" : "#0F1117");
+
+  root.classList.toggle("dark", dark);
+  root.style.setProperty(
+    "--font-family",
+    `${settings.fontFamily}, Verdana, Geneva, "Segoe UI", Tahoma, sans-serif`,
+  );
+  root.style.setProperty("--font-scale", String(settings.fontScale));
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--accent-ink", accentInk(accent, dark));
+
+  await applyZoom(settings.zoom);
+}
+
+function accentInk(accent: string, dark: boolean): string {
+  if (!accent) return dark ? "#212225" : "#FFFFFF";
+  const match = /^#([0-9a-f]{6})$/i.exec(accent);
+  if (!match) return dark ? "#212225" : "#FFFFFF";
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 0xff;
+  const g = (value >> 8) & 0xff;
+  const b = value & 0xff;
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance > 150 ? "#111113" : "#FFFFFF";
+}
+
+export function watchSystemTheme(onChange: () => void): () => void {
+  const query = window.matchMedia("(prefers-color-scheme: dark)");
+  const handler = () => onChange();
+  query.addEventListener("change", handler);
+  return () => query.removeEventListener("change", handler);
+}
