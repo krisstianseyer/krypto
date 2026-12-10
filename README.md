@@ -15,6 +15,8 @@ database in the app data folder.
   and Solana; PEPE, SHIB, and other tokens on Ethereum.
 - Chain-aware memo, destination tag, and comment fields with per-chain hints and numeric checks.
 - Strict address validation with checksums where the chain supports them.
+- Circular coin and network logos for every built-in asset, with a color-initial fallback for custom
+  chains.
 - Unlimited addresses with search, chain filter, tag filter, Favorites, and Recent.
 - Add/edit dialog with live validation and QR scanning from an image.
 - Address detail view with a scannable QR code and separate copy buttons for address and memo.
@@ -56,3 +58,8 @@ published alongside the installer on GitHub Releases.
 ## Support
 
 ❤️ [Give Back on Ko-fi](https://ko-fi.com/krisstian)
+
+## Credits
+
+Coin and network logos come from [web3icons](https://github.com/0xa3k5/web3icons) (`@web3icons/core`,
+MIT).
