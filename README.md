@@ -5,7 +5,7 @@ addresses, memos and destination tags, labels, tags, favorites, and notes. It ne
 keys or seed phrases.
 
 Built with Vite, Vue 3, TypeScript, Tailwind CSS 4, and Tauri 2. Addresses live in a local SQLite
-database in the app data folder.
+database file that you choose and can move, back up, or open on another machine.
 
 ## Features
 
@@ -21,6 +21,8 @@ database in the app data folder.
 - Add/edit dialog with live validation and QR scanning from an image.
 - Address detail view with a scannable QR code and separate copy buttons for address and memo.
 - Lossless JSON backup and spreadsheet-friendly CSV import/export, with duplicate skipping.
+- Portable `.krypto` storage file: create it anywhere, open an existing one, save a copy, and reopen
+  recent files from the title bar.
 - Light, dark, and system themes, accent colors, font family and text size, and Ctrl + wheel zoom.
 - Optional clipboard clearing after copying.
 - Start on sign-in and minimize-to-system-tray settings.
@@ -46,9 +48,14 @@ npm run tauri build
 
 ## Data
 
-- `krypto.db` (SQLite) and `state.json` (settings and window state) are stored in the Tauri app
-  data folder, normally `%APPDATA%\com.krisstian.krypto`.
-- Export a JSON backup from Settings → Data before moving to another machine.
+- Addresses live in a single SQLite file with the `.krypto` extension. The default is
+  `Documents\Krypto\Krypto.krypto`; the file chip in the title bar can create a file anywhere, open
+  an existing file, save a copy, and reopen recent files.
+- On first launch after upgrading, an existing `%APPDATA%\com.krisstian.krypto\krypto.db` is copied
+  into the default file; the old database is left untouched as a backup.
+- `state.json` (settings, window state, current file, recent files) stays in
+  `%APPDATA%\com.krisstian.krypto`.
+- Move or back up the `.krypto` file directly; no export step is required.
 
 ## Releases
 

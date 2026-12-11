@@ -39,6 +39,20 @@ export interface ImportResult {
   skipped: number;
 }
 
+export interface RecentFile {
+  path: string;
+  name: string;
+  exists: boolean;
+}
+
+export interface DbInfo {
+  path: string;
+  name: string;
+  exists: boolean;
+  defaultPath: string;
+  recent: RecentFile[];
+}
+
 export interface WindowState {
   x: number;
   y: number;
@@ -209,6 +223,53 @@ function normalizeSettings(settings: Settings): Settings {
 export async function getWindowState(): Promise<WindowState | null> {
   if (!isTauri) return null;
   return invoke<WindowState | null>("get_window_state");
+}
+
+export async function getDbInfo(): Promise<DbInfo> {
+  if (isTauri) return invoke<DbInfo>("get_db_info");
+  return {
+    path: "Browser preview",
+    name: "Preview (localStorage)",
+    exists: true,
+    defaultPath: "Krypto.krypto",
+    recent: [],
+  };
+}
+
+export async function openDatabase(path: string): Promise<DbInfo> {
+  return invoke<DbInfo>("open_database", { path });
+}
+
+export async function createDatabase(path: string): Promise<DbInfo> {
+  return invoke<DbInfo>("create_database", { path });
+}
+
+export async function saveDatabaseCopy(path: string): Promise<void> {
+  return invoke("save_database_copy", { path });
+}
+
+export async function showDatabaseInFolder(): Promise<void> {
+  return invoke("show_database_in_folder");
+}
+
+export async function pickKryptoOpenPath(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Krypto database", extensions: ["krypto"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickKryptoCreatePath(defaultPath: string): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return save({
+    defaultPath,
+    filters: [{ name: "Krypto database", extensions: ["krypto"] }],
+  });
 }
 
 export async function readTextFile(path: string): Promise<string> {

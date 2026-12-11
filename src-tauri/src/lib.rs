@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -126,6 +126,26 @@ struct WindowState {
 struct Persisted {
     settings: Settings,
     window: Option<WindowState>,
+    db_path: Option<String>,
+    recent_files: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentFile {
+    path: String,
+    name: String,
+    exists: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DbInfo {
+    path: String,
+    name: String,
+    exists: bool,
+    default_path: String,
+    recent: Vec<RecentFile>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -233,24 +253,100 @@ fn write_state(app: &AppHandle, state: &Persisted) -> Result<(), String> {
     fs::rename(temporary, path).map_err(|err| err.to_string())
 }
 
-fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn default_db_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .document_dir()
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|err| err.to_string())?;
+    Ok(base.join("Krypto").join("Krypto.krypto"))
+}
+
+fn legacy_db_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map(|dir| dir.join("krypto.db"))
         .map_err(|err| err.to_string())
 }
 
-fn open_db(app: &AppHandle) -> Result<Connection, String> {
-    let path = db_path(app)?;
-    if let Some(parent) = path.parent() {
+fn migrate_legacy_database(app: &AppHandle, target: &Path) {
+    if target.exists() {
+        return;
+    }
+    let Ok(legacy) = legacy_db_path(app) else {
+        return;
+    };
+    if !legacy.exists() {
+        return;
+    }
+    if let Ok(connection) = Connection::open(&legacy) {
+        let quoted = target.to_string_lossy().replace('\'', "''");
+        if connection
+            .execute_batch(&format!("VACUUM INTO '{quoted}'"))
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = fs::copy(&legacy, target);
+}
+
+fn path_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('/', "\\")
+    } else {
+        text.to_string()
+    }
+}
+
+fn normalize_path(value: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(value.replace('/', "\\"))
+    } else {
+        PathBuf::from(value)
+    }
+}
+
+fn remember_db(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let text = path_text(path);
+    let mut state = read_state(app);
+    state.db_path = Some(text.clone());
+    state
+        .recent_files
+        .retain(|entry| path_text(Path::new(entry)) != text);
+    state.recent_files.insert(0, text);
+    state.recent_files.truncate(5);
+    write_state(app, &state)
+}
+
+fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let state = read_state(app);
+    if let Some(saved) = state
+        .db_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Ok(normalize_path(saved));
+    }
+
+    let target = default_db_path(app)?;
+    if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    let connection = Connection::open(path).map_err(|err| err.to_string())?;
+    if target.exists() && target.metadata().map(|meta| meta.len()).unwrap_or(0) == 0 {
+        let _ = fs::remove_file(&target);
+    }
+    migrate_legacy_database(app, &target);
+    remember_db(app, &target)?;
+    Ok(target)
+}
+
+fn ensure_schema(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS addresses (
+            "CREATE TABLE IF NOT EXISTS addresses (
                id TEXT PRIMARY KEY,
                label TEXT NOT NULL,
                address TEXT NOT NULL,
@@ -273,8 +369,180 @@ fn open_db(app: &AppHandle) -> Result<Connection, String> {
              CREATE UNIQUE INDEX IF NOT EXISTS idx_addresses_unique
                ON addresses(chain_id, lower(address));",
         )
+        .map_err(|err| err.to_string())
+}
+
+fn open_db(app: &AppHandle) -> Result<Connection, String> {
+    let saved = read_state(app)
+        .db_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(normalize_path);
+    let path = resolve_db_path(app)?;
+    if let Some(saved) = saved {
+        if !saved.exists() {
+            return Err(format!("Storage file not found: {}", saved.display()));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let connection = Connection::open(path).map_err(|err| err.to_string())?;
+    connection
+        .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL;")
         .map_err(|err| err.to_string())?;
+    ensure_schema(&connection)?;
     Ok(connection)
+}
+
+fn validate_database(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("That file does not exist.".to_string());
+    }
+    if path.metadata().map(|meta| meta.len()).unwrap_or(0) == 0 {
+        return Err("That file is empty.".to_string());
+    }
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "That file is not a Krypto database.".to_string())?;
+    let found: Option<String> = connection
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'addresses'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "That file is not a Krypto database.".to_string())?;
+    if found.is_none() {
+        return Err("That file is not a Krypto database.".to_string());
+    }
+    let check: String = connection
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(|_| "That database could not be read.".to_string())?;
+    if check != "ok" {
+        return Err("That database appears to be damaged.".to_string());
+    }
+    Ok(())
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Krypto.krypto")
+        .to_string()
+}
+
+fn recent_file(path: &Path) -> RecentFile {
+    RecentFile {
+        path: path_text(path),
+        name: file_label(path),
+        exists: path.exists(),
+    }
+}
+
+fn build_db_info(app: &AppHandle) -> Result<DbInfo, String> {
+    let path = resolve_db_path(app)?;
+    let state = read_state(app);
+    let current = path_text(&path);
+    let mut recent = vec![recent_file(&path)];
+    for saved in state.recent_files {
+        if path_text(Path::new(&saved)) == current {
+            continue;
+        }
+        recent.push(recent_file(Path::new(&saved)));
+    }
+    recent.truncate(5);
+    Ok(DbInfo {
+        path: current,
+        name: file_label(&path),
+        exists: path.exists(),
+        default_path: path_text(&default_db_path(app)?),
+        recent,
+    })
+}
+
+#[tauri::command]
+fn get_db_info(app: AppHandle) -> Result<DbInfo, String> {
+    build_db_info(&app)
+}
+
+#[tauri::command]
+fn open_database(app: AppHandle, path: String) -> Result<DbInfo, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Choose a Krypto file to open.".to_string());
+    }
+    let target = PathBuf::from(trimmed);
+    validate_database(&target)?;
+    remember_db(&app, &target)?;
+    build_db_info(&app)
+}
+
+#[tauri::command]
+fn create_database(app: AppHandle, path: String) -> Result<DbInfo, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Choose where to create the file.".to_string());
+    }
+    let target = PathBuf::from(trimmed);
+    if target.exists() {
+        return Err("That file already exists. Choose a new name.".to_string());
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let connection = Connection::open(&target).map_err(|err| err.to_string())?;
+    connection
+        .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL;")
+        .map_err(|err| err.to_string())?;
+    ensure_schema(&connection)?;
+    drop(connection);
+    remember_db(&app, &target)?;
+    build_db_info(&app)
+}
+
+#[tauri::command]
+fn save_database_copy(app: AppHandle, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Choose where to save the copy.".to_string());
+    }
+    let source = resolve_db_path(&app)?;
+    if !source.exists() {
+        return Err("The current file is missing, so there is nothing to copy.".to_string());
+    }
+    let target = PathBuf::from(trimmed);
+    if target == source {
+        return Ok(());
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    if target.exists() {
+        fs::remove_file(&target).map_err(|err| err.to_string())?;
+    }
+    let connection = Connection::open(&source).map_err(|err| err.to_string())?;
+    let quoted = target.to_string_lossy().replace('\'', "''");
+    connection
+        .execute_batch(&format!("VACUUM INTO '{quoted}'"))
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+fn show_database_in_folder(app: AppHandle) -> Result<(), String> {
+    let path = resolve_db_path(&app)?;
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let mut command = Command::new("explorer");
+        if path.exists() {
+            command.arg(format!("/select,{}", path.display()));
+        } else if let Some(parent) = path.parent() {
+            command.arg(parent);
+        }
+        command.spawn().map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 fn map_address(row: &Row<'_>) -> rusqlite::Result<Address> {
@@ -728,6 +996,11 @@ pub fn run() {
             read_text_file,
             write_text_file,
             get_window_state,
+            get_db_info,
+            open_database,
+            create_database,
+            save_database_copy,
+            show_database_in_folder,
             load_settings,
             save_settings
         ])

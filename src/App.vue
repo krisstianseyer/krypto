@@ -5,6 +5,7 @@ import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import AddressDialog from "./components/AddressDialog.vue";
 import AddressRow from "./components/AddressRow.vue";
 import DetailDialog from "./components/DetailDialog.vue";
+import FileChip from "./components/FileChip.vue";
 import Icon from "./components/Icon.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import TitleBar from "./components/TitleBar.vue";
@@ -12,13 +13,18 @@ import {
   APP_NAME,
   DEFAULT_SETTINGS,
   copyToClipboard,
+  createDatabase,
   deleteAddress,
+  getDbInfo,
   getWindowState,
   importAddresses,
   isTauri,
   listAddresses,
   loadSettings,
+  openDatabase,
   openKoFi,
+  pickKryptoCreatePath,
+  pickKryptoOpenPath,
   pickOpenPath,
   pickSavePath,
   plural,
@@ -26,10 +32,13 @@ import {
   readTextFile,
   recordUse,
   saveAddress,
+  saveDatabaseCopy,
   saveSettings,
+  showDatabaseInFolder,
   writeTextFile,
   type Address,
   type AddressInput,
+  type DbInfo,
   type Settings,
 } from "./lib/api";
 import {
@@ -57,6 +66,8 @@ const TABS: { key: Tab; label: string }[] = [
 
 const addresses = ref<Address[]>([]);
 const settings = ref<Settings>({ ...DEFAULT_SETTINGS });
+const dbInfo = ref<DbInfo | null>(null);
+const dbBusy = ref(false);
 const loading = ref(true);
 const settingsOpen = ref(false);
 const savingSettings = ref(false);
@@ -401,6 +412,131 @@ function clearFilters(): void {
   tab.value = "all";
 }
 
+/* Storage file ---------------------------------------------------------------------- */
+
+async function refreshDbInfo(): Promise<void> {
+  try {
+    dbInfo.value = await getDbInfo();
+  } catch (error) {
+    setNotice(prettyError(error));
+  }
+}
+
+function directoryOf(path: string): string {
+  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return index > 0 ? path.slice(0, index) : "";
+}
+
+function baseName(path: string): string {
+  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return index >= 0 ? path.slice(index + 1) : path;
+}
+
+async function useDatabase(info: DbInfo, message: string): Promise<void> {
+  dbInfo.value = info;
+  search.value = "";
+  tab.value = "all";
+  chainFilter.value = "all";
+  tagFilter.value = "all";
+  detailId.value = null;
+  await reloadAddresses();
+  lastChainId.value = addresses.value[0]?.chainId ?? "btc";
+  setNotice(message);
+}
+
+async function createDbFile(): Promise<void> {
+  if (!isTauri) {
+    setNotice("Choosing the storage file is available in the desktop app.");
+    return;
+  }
+  if (!dbInfo.value || dbBusy.value) return;
+  const folder = directoryOf(dbInfo.value.defaultPath);
+  const preferred =
+    dbInfo.value.defaultPath === dbInfo.value.path
+      ? "Krypto-2.krypto"
+      : baseName(dbInfo.value.defaultPath);
+  const suggested = folder ? `${folder}\\${preferred}` : preferred;
+  const path = await pickKryptoCreatePath(suggested);
+  if (!path) return;
+  dbBusy.value = true;
+  try {
+    const info = await createDatabase(path);
+    await useDatabase(info, `Created ${info.name}.`);
+  } catch (error) {
+    setNotice(prettyError(error));
+  } finally {
+    dbBusy.value = false;
+  }
+}
+
+async function openDbPath(path: string): Promise<void> {
+  if (dbBusy.value) return;
+  dbBusy.value = true;
+  try {
+    const info = await openDatabase(path);
+    await useDatabase(info, `Opened ${info.name}.`);
+  } catch (error) {
+    setNotice(prettyError(error));
+  } finally {
+    dbBusy.value = false;
+  }
+}
+
+async function openDbFile(): Promise<void> {
+  if (!isTauri) {
+    setNotice("Opening a storage file is available in the desktop app.");
+    return;
+  }
+  if (dbBusy.value) return;
+  const path = await pickKryptoOpenPath();
+  if (!path) return;
+  await openDbPath(path);
+}
+
+async function openRecentDb(path: string): Promise<void> {
+  const exists = dbInfo.value?.recent.find((file) => file.path === path)?.exists ?? false;
+  if (!exists) {
+    setNotice("That file is missing. Use Open file to locate it.");
+    return;
+  }
+  await openDbPath(path);
+}
+
+async function saveDbCopy(): Promise<void> {
+  if (!isTauri) {
+    setNotice("Saving a copy is available in the desktop app.");
+    return;
+  }
+  if (!dbInfo.value || dbBusy.value) return;
+  const stem = dbInfo.value.name.replace(/\.krypto$/i, "");
+  const folder = directoryOf(dbInfo.value.path);
+  const suggested = folder ? `${folder}\\${stem}-copy.krypto` : `${stem}-copy.krypto`;
+  const path = await pickKryptoCreatePath(suggested);
+  if (!path) return;
+  dbBusy.value = true;
+  try {
+    await saveDatabaseCopy(path);
+    setNotice(`Saved a copy as ${baseName(path)}.`);
+  } catch (error) {
+    setNotice(prettyError(error));
+  } finally {
+    dbBusy.value = false;
+  }
+}
+
+async function revealDbFile(): Promise<void> {
+  if (!isTauri) {
+    setNotice("Showing the file is available in the desktop app.");
+    return;
+  }
+  try {
+    await showDatabaseInFolder();
+  } catch (error) {
+    setNotice(prettyError(error));
+  }
+}
+
+
 /* Import / export ------------------------------------------------------------------ */
 
 function backupName(extension: "json" | "csv"): string {
@@ -598,6 +734,7 @@ onMounted(async () => {
     if (settings.value.theme === "system") void applyAppearance(settings.value);
   });
 
+  await refreshDbInfo();
   await reloadAddresses();
   lastChainId.value = addresses.value[0]?.chainId ?? "btc";
   loading.value = false;
@@ -638,7 +775,17 @@ onUnmounted(() => {
 
 <template>
   <div class="flex h-full flex-col overflow-hidden rounded-[12px] border border-line bg-shell">
-    <TitleBar />
+    <TitleBar>
+      <FileChip
+        :info="dbInfo"
+        :busy="dbBusy"
+        @create="createDbFile"
+        @open="openDbFile"
+        @copy="saveDbCopy"
+        @reveal="revealDbFile"
+        @recent="openRecentDb"
+      />
+    </TitleBar>
 
     <div class="flex min-h-0 flex-1 px-2 pb-2">
       <main

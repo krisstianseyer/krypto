@@ -38,6 +38,7 @@ const close = () => void win?.close();
         class="rounded-[4px] border border-line bg-panel px-1 py-px text-[0.6rem] font-medium tracking-[0.02em] text-muted"
         >v{{ appVersion }}</span
       >
+      <slot />
     </div>
 
     <div class="flex items-center">
