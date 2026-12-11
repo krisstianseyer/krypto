@@ -21,8 +21,8 @@ database file that you choose and can move, back up, or open on another machine.
 - Add/edit dialog with live validation and QR scanning from an image.
 - Address detail view with a scannable QR code and separate copy buttons for address and memo.
 - Lossless JSON backup and spreadsheet-friendly CSV import/export, with duplicate skipping.
-- Portable `.krypto` storage file: create it anywhere, open an existing one, save a copy, and reopen
-  recent files from the title bar.
+- Portable `.krypto` storage file: create it anywhere, open an existing one, Save As to a new
+  location, and reopen recent files from the title bar.
 - Light, dark, and system themes, accent colors, font family and text size, and Ctrl + wheel zoom.
 - Optional clipboard clearing after copying.
 - Start on sign-in and minimize-to-system-tray settings.
@@ -50,7 +50,7 @@ npm run tauri build
 
 - Addresses live in a single SQLite file with the `.krypto` extension. The default is
   `Documents\Krypto\Krypto.krypto`; the file chip in the title bar can create a file anywhere, open
-  an existing file, save a copy, and reopen recent files.
+  an existing file, Save As to a new location, and reopen recent files.
 - On first launch after upgrading, an existing `%APPDATA%\com.krisstian.krypto\krypto.db` is copied
   into the default file; the old database is left untouched as a backup.
 - `state.json` (settings, window state, current file, recent files) stays in

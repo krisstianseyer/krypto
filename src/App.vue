@@ -32,7 +32,7 @@ import {
   readTextFile,
   recordUse,
   saveAddress,
-  saveDatabaseCopy,
+  saveDatabaseAs,
   saveSettings,
   showDatabaseInFolder,
   writeTextFile,
@@ -502,21 +502,21 @@ async function openRecentDb(path: string): Promise<void> {
   await openDbPath(path);
 }
 
-async function saveDbCopy(): Promise<void> {
+async function saveDbAs(): Promise<void> {
   if (!isTauri) {
-    setNotice("Saving a copy is available in the desktop app.");
+    setNotice("Save As is available in the desktop app.");
     return;
   }
   if (!dbInfo.value || dbBusy.value) return;
-  const stem = dbInfo.value.name.replace(/\.krypto$/i, "");
   const folder = directoryOf(dbInfo.value.path);
-  const suggested = folder ? `${folder}\\${stem}-copy.krypto` : `${stem}-copy.krypto`;
+  const suggested = folder ? `${folder}\\${dbInfo.value.name}` : dbInfo.value.name;
   const path = await pickKryptoCreatePath(suggested);
   if (!path) return;
   dbBusy.value = true;
   try {
-    await saveDatabaseCopy(path);
-    setNotice(`Saved a copy as ${baseName(path)}.`);
+    const info = await saveDatabaseAs(path);
+    dbInfo.value = info;
+    setNotice(`Saved as ${info.name}.`);
   } catch (error) {
     setNotice(prettyError(error));
   } finally {
@@ -781,7 +781,7 @@ onUnmounted(() => {
         :busy="dbBusy"
         @create="createDbFile"
         @open="openDbFile"
-        @copy="saveDbCopy"
+        @save-as="saveDbAs"
         @reveal="revealDbFile"
         @recent="openRecentDb"
       />

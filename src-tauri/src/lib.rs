@@ -502,18 +502,18 @@ fn create_database(app: AppHandle, path: String) -> Result<DbInfo, String> {
 }
 
 #[tauri::command]
-fn save_database_copy(app: AppHandle, path: String) -> Result<(), String> {
+fn save_database_as(app: AppHandle, path: String) -> Result<DbInfo, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("Choose where to save the copy.".to_string());
+        return Err("Choose where to save the file.".to_string());
     }
     let source = resolve_db_path(&app)?;
     if !source.exists() {
-        return Err("The current file is missing, so there is nothing to copy.".to_string());
+        return Err("The current file is missing, so there is nothing to save.".to_string());
     }
     let target = PathBuf::from(trimmed);
     if target == source {
-        return Ok(());
+        return build_db_info(&app);
     }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
@@ -525,7 +525,10 @@ fn save_database_copy(app: AppHandle, path: String) -> Result<(), String> {
     let quoted = target.to_string_lossy().replace('\'', "''");
     connection
         .execute_batch(&format!("VACUUM INTO '{quoted}'"))
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    drop(connection);
+    remember_db(&app, &target)?;
+    build_db_info(&app)
 }
 
 #[tauri::command]
@@ -999,7 +1002,7 @@ pub fn run() {
             get_db_info,
             open_database,
             create_database,
-            save_database_copy,
+            save_database_as,
             show_database_in_folder,
             load_settings,
             save_settings

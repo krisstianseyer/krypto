@@ -8,7 +8,7 @@ const props = withDefaults(defineProps<{ info: DbInfo | null; busy?: boolean }>(
 const emit = defineEmits<{
   (event: "create"): void;
   (event: "open"): void;
-  (event: "copy"): void;
+  (event: "saveAs"): void;
   (event: "reveal"): void;
   (event: "recent", path: string): void;
 }>();
@@ -34,11 +34,11 @@ function close(): void {
   menuOpen.value = false;
 }
 
-function choose(action: "create" | "open" | "copy" | "reveal"): void {
+function choose(action: "create" | "open" | "saveAs" | "reveal"): void {
   close();
   if (action === "create") emit("create");
   else if (action === "open") emit("open");
-  else if (action === "copy") emit("copy");
+  else if (action === "saveAs") emit("saveAs");
   else emit("reveal");
 }
 
@@ -129,10 +129,10 @@ onBeforeUnmount(() => {
         type="button"
         role="menuitem"
         class="flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[0.7rem] text-ink/85 transition-colors duration-100 hover:bg-fill hover:text-ink"
-        @click="choose('copy')"
+        @click="choose('saveAs')"
       >
         <Icon name="download" class="h-3 w-3 text-faint" />
-        Save a copy…
+        Save As…
       </button>
       <button
         type="button"

@@ -244,8 +244,8 @@ export async function createDatabase(path: string): Promise<DbInfo> {
   return invoke<DbInfo>("create_database", { path });
 }
 
-export async function saveDatabaseCopy(path: string): Promise<void> {
-  return invoke("save_database_copy", { path });
+export async function saveDatabaseAs(path: string): Promise<DbInfo> {
+  return invoke<DbInfo>("save_database_as", { path });
 }
 
 export async function showDatabaseInFolder(): Promise<void> {
