@@ -1,6 +1,6 @@
 [package]
 name = "krypto"
-version = "1.3.0"
+version = "1.4.0"
 description = "Private address book for dozens of crypto chains"
 authors = ["Krisstian Vega-Seyer"]
 edition = "2021"
@@ -34,3 +34,6 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+[profile.dev]
+debug = "line-tables-only"

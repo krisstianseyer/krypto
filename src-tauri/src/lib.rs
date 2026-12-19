@@ -40,6 +40,7 @@ struct Settings {
     accent: String,
     font_family: String,
     font_scale: f64,
+    sidebar_width: u32,
     zoom: f64,
     clear_clipboard: bool,
     clear_clipboard_seconds: u64,
@@ -58,6 +59,7 @@ impl Default for Settings {
             accent: String::new(),
             font_family: "Verdana".to_string(),
             font_scale: 1.0,
+            sidebar_width: 220,
             zoom: 1.0,
             clear_clipboard: false,
             clear_clipboard_seconds: 30,
@@ -75,6 +77,7 @@ impl Settings {
             .clear_clipboard_seconds
             .clamp(MIN_CLIPBOARD_SECONDS, MAX_CLIPBOARD_SECONDS);
         self.font_scale = self.font_scale.clamp(0.9, 1.25);
+        self.sidebar_width = self.sidebar_width.clamp(180, 420);
         self.zoom = self.zoom.clamp(0.8, 1.8);
         if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
             self.theme = "system".to_string();

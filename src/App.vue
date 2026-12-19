@@ -14,6 +14,9 @@ import TitleBar from "./components/TitleBar.vue";
 import {
   APP_NAME,
   DEFAULT_SETTINGS,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  clampSidebarWidth,
   copyToClipboard,
   createDatabase,
   deleteAddress,
@@ -132,8 +135,12 @@ let stopThemeWatch: (() => void) | null = null;
 let compactQuery: MediaQueryList | null = null;
 let shown = false;
 let columnResize: { key: ColumnKey; startX: number; startWidth: number } | null = null;
+const sidebarResize = ref<{ startX: number; startWidth: number; width: number } | null>(null);
 
 const chains = computed<ChainDef[]>(() => allChains(settings.value.customChains));
+const sidebarWidth = computed(() =>
+  clampSidebarWidth(sidebarResize.value?.width ?? settings.value.sidebarWidth),
+);
 
 function chainFor(address: Address): ChainDef {
   return (
@@ -556,6 +563,51 @@ function stopColumnResize(): void {
   document.body.style.cursor = "";
 }
 
+function startSidebarResize(event: PointerEvent): void {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  sidebarResize.value = {
+    startX: event.clientX,
+    startWidth: sidebarWidth.value,
+    width: sidebarWidth.value,
+  };
+  window.addEventListener("pointermove", onSidebarResize);
+  window.addEventListener("pointerup", stopSidebarResize, { once: true });
+  window.addEventListener("pointercancel", stopSidebarResize, { once: true });
+  document.body.style.cursor = "col-resize";
+}
+
+function onSidebarResize(event: PointerEvent): void {
+  if (!sidebarResize.value) return;
+  sidebarResize.value = {
+    ...sidebarResize.value,
+    width: clampSidebarWidth(
+      sidebarResize.value.startWidth + event.clientX - sidebarResize.value.startX,
+    ),
+  };
+}
+
+function stopSidebarResize(): void {
+  const width = sidebarResize.value?.width;
+  window.removeEventListener("pointermove", onSidebarResize);
+  window.removeEventListener("pointerup", stopSidebarResize);
+  window.removeEventListener("pointercancel", stopSidebarResize);
+  document.body.style.cursor = "";
+  sidebarResize.value = null;
+  if (width !== undefined && width !== settings.value.sidebarWidth) {
+    void updateSettings({ sidebarWidth: width });
+  }
+}
+
+function nudgeSidebar(event: KeyboardEvent): void {
+  const delta = event.key === "ArrowLeft" ? -10 : event.key === "ArrowRight" ? 10 : 0;
+  if (!delta) return;
+  event.preventDefault();
+  const width = clampSidebarWidth(settings.value.sidebarWidth + delta);
+  if (width !== settings.value.sidebarWidth) void updateSettings({ sidebarWidth: width });
+}
+
 function onCompactChange(event: MediaQueryListEvent): void {
   compact.value = event.matches;
   if (!event.matches) compactDialogOpen.value = false;
@@ -955,7 +1007,10 @@ onUnmounted(() => {
     </TitleBar>
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <aside class="flex w-[clamp(190px,15vw,220px)] shrink-0 flex-col border-r border-line bg-sidebar">
+      <aside
+        class="relative flex shrink-0 flex-col border-r border-line bg-sidebar"
+        :style="{ width: `${sidebarWidth}px` }"
+      >
         <div class="px-3 pb-2 pt-3">
           <button
             type="button"
@@ -1117,6 +1172,18 @@ onUnmounted(() => {
             <span>SQLite</span>
           </div>
         </div>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          :aria-valuenow="sidebarWidth"
+          :aria-valuemin="MIN_SIDEBAR_WIDTH"
+          :aria-valuemax="MAX_SIDEBAR_WIDTH"
+          tabindex="0"
+          class="absolute -right-[3px] top-0 z-20 h-full w-[7px] cursor-col-resize touch-none outline-none transition-colors duration-100 hover:bg-accent-line focus-visible:bg-accent-line"
+          @pointerdown="startSidebarResize"
+          @keydown="nudgeSidebar"
+        />
       </aside>
 
       <section class="flex min-w-0 flex-1 flex-col bg-panel">

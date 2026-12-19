@@ -6,8 +6,11 @@ import {
   THEME_OPTIONS,
   MIN_CLIPBOARD_SECONDS,
   MAX_CLIPBOARD_SECONDS,
+  MAX_SIDEBAR_WIDTH,
   MIN_UPDATE_INTERVAL_SECONDS,
+  MIN_SIDEBAR_WIDTH,
   REPO_LABEL,
+  clampSidebarWidth,
   describeInterval,
   openKoFi,
   openRepo,
@@ -69,6 +72,12 @@ function onFont(event: Event): void {
 
 function onZoom(event: Event): void {
   emit("update", { zoom: Number((event.target as HTMLInputElement).value) / 100 });
+}
+
+function onSidebarWidth(event: Event): void {
+  emit("update", {
+    sidebarWidth: clampSidebarWidth(Number((event.target as HTMLInputElement).value)),
+  });
 }
 
 function busy(): boolean {
@@ -207,6 +216,27 @@ function busy(): boolean {
               {{ size.label }}
             </button>
           </div>
+        </div>
+
+        <div class="mt-2.5 border-t border-line pt-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <label for="sidebar-width" class="text-[0.8rem] text-ink">Sidebar width</label>
+            <span class="w-12 text-right text-[0.72rem] tabnum text-muted"
+              >{{ settings.sidebarWidth }} px</span
+            >
+          </div>
+          <input
+            id="sidebar-width"
+            type="range"
+            :min="MIN_SIDEBAR_WIDTH"
+            :max="MAX_SIDEBAR_WIDTH"
+            step="10"
+            :value="clampSidebarWidth(settings.sidebarWidth)"
+            aria-label="Sidebar width in pixels"
+            class="mt-2 w-full accent-[var(--accent)]"
+            @input="onSidebarWidth"
+          />
+          <p class="text-[0.66rem] text-faint">You can also drag the sidebar border.</p>
         </div>
       </div>
 

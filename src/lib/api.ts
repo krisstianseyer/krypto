@@ -74,6 +74,7 @@ export interface Settings {
   accent: string;
   fontFamily: string;
   fontScale: number;
+  sidebarWidth: number;
   zoom: number;
   clearClipboard: boolean;
   clearClipboardSeconds: number;
@@ -90,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: "",
   fontFamily: "Verdana",
   fontScale: 1,
+  sidebarWidth: 220,
   zoom: 1,
   clearClipboard: false,
   clearClipboardSeconds: 30,
@@ -100,6 +102,12 @@ export const MIN_UPDATE_INTERVAL_SECONDS = 15 * 60;
 export const MAX_UPDATE_INTERVAL_SECONDS = 30 * 24 * 60 * 60;
 export const MIN_CLIPBOARD_SECONDS = 10;
 export const MAX_CLIPBOARD_SECONDS = 300;
+export const MIN_SIDEBAR_WIDTH = 180;
+export const MAX_SIDEBAR_WIDTH = 420;
+
+export function clampSidebarWidth(value: number): number {
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value || 220)));
+}
 
 export const UNIT_OPTIONS = [
   { label: "minutes", seconds: 60 },
@@ -231,6 +239,7 @@ function normalizeSettings(settings: Settings): Settings {
       Math.max(MIN_CLIPBOARD_SECONDS, Math.round(settings.clearClipboardSeconds || 30)),
     ),
     fontScale: Math.min(1.25, Math.max(0.9, settings.fontScale || 1)),
+    sidebarWidth: clampSidebarWidth(settings.sidebarWidth),
     zoom: Math.min(1.8, Math.max(0.8, settings.zoom || 1)),
     palette: THEME_OPTIONS.some((option) => option.value === settings.palette)
       ? settings.palette
