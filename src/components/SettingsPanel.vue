@@ -3,6 +3,7 @@ import {
   ACCENT_OPTIONS,
   FONT_OPTIONS,
   FONT_SCALE_OPTIONS,
+  THEME_OPTIONS,
   MIN_CLIPBOARD_SECONDS,
   MAX_CLIPBOARD_SECONDS,
   MIN_UPDATE_INTERVAL_SECONDS,
@@ -77,14 +78,12 @@ function busy(): boolean {
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col">
-    <div class="flex items-center justify-between gap-3">
-      <div class="flex items-center gap-2">
-        <span class="text-[0.66rem] font-medium uppercase tracking-[0.14em] text-faint"
-          >Settings</span
-        >
-        <span class="rounded-full bg-fill px-1.5 py-px text-[0.62rem] font-medium text-muted"
-          >Preferences</span
-        >
+    <div class="flex items-start justify-between gap-3">
+      <div>
+        <p class="text-[0.54rem] font-bold uppercase tracking-[0.16em] text-faint">Preferences</p>
+        <h2 class="display-title mt-0.5 text-[1.45rem] font-semibold tracking-[-0.02em] text-ink">
+          Settings
+        </h2>
       </div>
       <button
         type="button"
@@ -102,7 +101,7 @@ function busy(): boolean {
         <p class="text-[0.66rem] font-medium uppercase tracking-[0.12em] text-faint">Appearance</p>
 
         <div class="mt-2.5 flex items-center justify-between gap-3">
-          <span class="text-[0.8rem] text-ink">Theme</span>
+          <span class="text-[0.8rem] text-ink">Mode</span>
           <div class="flex rounded-lg bg-fill p-0.5">
             <button
               v-for="theme in themes"
@@ -115,6 +114,42 @@ function busy(): boolean {
               @click="emit('update', { theme: theme.key })"
             >
               {{ theme.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="mt-2.5 border-t border-line pt-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-[0.8rem] text-ink">Theme</span>
+            <span class="text-[0.62rem] text-faint">Light and dark variants</span>
+          </div>
+          <div class="mt-2 grid grid-cols-2 gap-1.5">
+            <button
+              v-for="option in THEME_OPTIONS"
+              :key="option.value"
+              type="button"
+              :aria-pressed="settings.palette === option.value"
+              class="flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors duration-100"
+              :class="
+                settings.palette === option.value
+                  ? 'border-accent-line bg-accent-soft text-ink'
+                  : 'border-line text-muted hover:bg-fill hover:text-ink'
+              "
+              @click="emit('update', { palette: option.value })"
+            >
+              <span
+                class="flex h-5 w-8 shrink-0 overflow-hidden rounded-[5px] border border-line shadow-sm"
+              >
+                <span class="flex-1" :style="{ background: option.light }" />
+                <span class="flex-1" :style="{ background: option.dark }" />
+                <span class="w-2" :style="{ background: option.accent }" />
+              </span>
+              <span class="flex-1 text-[0.7rem] font-medium">{{ option.label }}</span>
+              <Icon
+                v-if="settings.palette === option.value"
+                name="check"
+                class="h-3 w-3 text-accent"
+              />
             </button>
           </div>
         </div>
@@ -400,7 +435,7 @@ function busy(): boolean {
           </button>
           <button
             type="button"
-            class="flex items-center gap-1 text-[0.68rem] font-medium text-[#e11d48] transition-colors duration-100 hover:text-[#be123c]"
+            class="flex items-center gap-1 text-[0.68rem] font-medium text-heart transition-opacity duration-100 hover:opacity-80"
             title="Support development on Ko-fi"
             @click="openKoFi"
           >

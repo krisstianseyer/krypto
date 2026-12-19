@@ -62,6 +62,7 @@ export interface WindowState {
 }
 
 export type ThemeMode = "light" | "dark" | "system";
+export type ThemePalette = "folio" | "slate" | "sage" | "rose";
 
 export interface Settings {
   autoUpdate: boolean;
@@ -69,6 +70,7 @@ export interface Settings {
   autoStart: boolean;
   minimizeToTray: boolean;
   theme: ThemeMode;
+  palette: ThemePalette;
   accent: string;
   fontFamily: string;
   fontScale: number;
@@ -84,6 +86,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoStart: false,
   minimizeToTray: false,
   theme: "system",
+  palette: "folio",
   accent: "",
   fontFamily: "Verdana",
   fontScale: 1,
@@ -146,6 +149,19 @@ export const ACCENT_OPTIONS: { label: string; value: string }[] = [
   { label: "Violet", value: "#7c3aed" },
   { label: "Rose", value: "#e11d48" },
   { label: "Amber", value: "#b45309" },
+];
+
+export const THEME_OPTIONS: {
+  value: ThemePalette;
+  label: string;
+  light: string;
+  dark: string;
+  accent: string;
+}[] = [
+  { value: "folio", label: "Folio", light: "#f1ece2", dark: "#22201c", accent: "#0f5e46" },
+  { value: "slate", label: "Slate", light: "#eef1f6", dark: "#1d2128", accent: "#2f5d9e" },
+  { value: "sage", label: "Sage", light: "#eff2e8", dark: "#1f241e", accent: "#4f6b3a" },
+  { value: "rose", label: "Rose", light: "#f5eceb", dark: "#262020", accent: "#a33b56" },
 ];
 
 export const FONT_SCALE_OPTIONS = [
@@ -216,6 +232,9 @@ function normalizeSettings(settings: Settings): Settings {
     ),
     fontScale: Math.min(1.25, Math.max(0.9, settings.fontScale || 1)),
     zoom: Math.min(1.8, Math.max(0.8, settings.zoom || 1)),
+    palette: THEME_OPTIONS.some((option) => option.value === settings.palette)
+      ? settings.palette
+      : "folio",
     customChains: Array.isArray(settings.customChains) ? settings.customChains : [],
   };
 }

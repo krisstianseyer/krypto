@@ -3,7 +3,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "../lib/api";
 
 const win = isTauri ? getCurrentWindow() : null;
-const appVersion = __APP_VERSION__;
 
 const minimize = () => void win?.minimize();
 const toggleMaximize = () => void win?.toggleMaximize();
@@ -13,31 +12,32 @@ const close = () => void win?.close();
 <template>
   <header
     data-tauri-drag-region
-    class="flex h-9 shrink-0 select-none items-center justify-between pl-3 pr-1.5"
+    class="flex h-11 shrink-0 select-none items-center justify-between border-b border-line bg-shell pl-4 pr-2"
     @dblclick="toggleMaximize"
   >
-    <div data-tauri-drag-region class="flex min-w-0 items-center gap-2">
+    <div data-tauri-drag-region class="flex min-w-0 items-center gap-3">
       <span
-        class="grid h-[1.15rem] w-[1.15rem] place-items-center rounded-[5px] bg-accent text-accent-ink"
+        class="flex items-center gap-2"
       >
-        <svg
-          viewBox="0 0 24 24"
-          class="h-3 w-3"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
+        <span
+          class="grid h-6 w-6 place-items-center rounded-[7px] bg-accent text-accent-ink shadow-sm"
         >
-          <circle cx="8" cy="15" r="4" />
-          <path d="M11 12l8-8M16.5 6.5 19 9" />
-        </svg>
+          <svg
+            viewBox="0 0 24 24"
+            class="h-3.5 w-3.5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="8" cy="15" r="4" />
+            <path d="M11 12l8-8M16.5 6.5 19 9" />
+          </svg>
+        </span>
+        <span class="text-[0.78rem] font-semibold tracking-[-0.01em] text-ink">Krypto</span>
       </span>
-      <span class="truncate text-[0.78rem] font-medium tracking-[-0.01em] text-ink/80">Krypto</span>
-      <span
-        class="rounded-[4px] border border-line bg-panel px-1 py-px text-[0.6rem] font-medium tracking-[0.02em] text-muted"
-        >v{{ appVersion }}</span
-      >
+      <span class="h-4 w-px bg-line"></span>
       <slot />
     </div>
 
@@ -46,7 +46,7 @@ const close = () => void win?.close();
         type="button"
         aria-label="Minimize"
         title="Minimize"
-        class="grid h-8 w-9 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
+        class="grid h-8 w-9 place-items-center rounded-lg text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
         @click="minimize"
       >
         <svg
@@ -64,7 +64,7 @@ const close = () => void win?.close();
         type="button"
         aria-label="Maximize"
         title="Maximize"
-        class="grid h-8 w-9 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
+        class="grid h-8 w-9 place-items-center rounded-lg text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
         @click="toggleMaximize"
       >
         <svg
@@ -81,7 +81,7 @@ const close = () => void win?.close();
         type="button"
         aria-label="Close"
         title="Close"
-        class="grid h-8 w-9 place-items-center rounded-md text-muted transition-colors duration-100 hover:bg-[#e5484d] hover:text-white"
+        class="grid h-8 w-9 place-items-center rounded-lg text-muted transition-colors duration-100 hover:bg-[#d5524b] hover:text-white"
         @click="close"
       >
         <svg

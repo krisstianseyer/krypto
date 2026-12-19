@@ -215,7 +215,7 @@ async function onFile(event: Event): Promise<void> {
           <p class="text-[0.6rem] font-medium uppercase tracking-[0.15em] text-faint">
             {{ editing ? "Edit address" : "New address" }}
           </p>
-          <h2 class="mt-0.5 text-[1.05rem] font-semibold tracking-[-0.015em] text-ink">
+          <h2 class="display-title mt-0.5 text-[1.25rem] font-semibold tracking-[-0.015em] text-ink">
             {{ editing ? editing.label : "Save a receive address" }}
           </h2>
         </div>

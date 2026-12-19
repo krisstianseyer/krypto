@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import AddressDialog from "./components/AddressDialog.vue";
+import AddressInspector from "./components/AddressInspector.vue";
 import AddressRow from "./components/AddressRow.vue";
+import ChainBadge from "./components/ChainBadge.vue";
 import DetailDialog from "./components/DetailDialog.vue";
 import FileChip from "./components/FileChip.vue";
 import Icon from "./components/Icon.vue";
@@ -57,11 +59,25 @@ import {
 } from "./lib/updater";
 
 type Tab = "all" | "favorites" | "recent";
+type SortKey = "asset" | "label" | "address" | "memo";
+type ColumnKey = SortKey | "actions";
 
-const TABS: { key: Tab; label: string }[] = [
-  { key: "all", label: "All" },
-  { key: "favorites", label: "Favorites" },
-  { key: "recent", label: "Recent" },
+const SORT_COLUMNS: { key: SortKey; label: string }[] = [
+  { key: "asset", label: "Asset" },
+  { key: "label", label: "Label" },
+  { key: "address", label: "Address" },
+  { key: "memo", label: "Memo / Tag" },
+];
+
+const TABS: {
+  key: Tab;
+  label: string;
+  short: string;
+  icon: "wallet" | "star" | "clock";
+}[] = [
+  { key: "all", label: "All addresses", short: "All", icon: "wallet" },
+  { key: "favorites", label: "Favorites", short: "Favorites", icon: "star" },
+  { key: "recent", label: "Recent", short: "Recent", icon: "clock" },
 ];
 
 const addresses = ref<Address[]>([]);
@@ -89,6 +105,19 @@ const updateVersion = ref("");
 const updateProgress = ref(0);
 const searchInput = ref<HTMLInputElement | null>(null);
 const lastChainId = ref("btc");
+const sortKey = ref<SortKey>("label");
+const sortDirection = ref<"asc" | "desc">("asc");
+const columns = ref<Record<ColumnKey, number>>({
+  asset: 112,
+  label: 194,
+  address: 220,
+  memo: 140,
+  actions: 68,
+});
+const showAllChains = ref(false);
+const showAllTags = ref(false);
+const compact = ref(false);
+const compactDialogOpen = ref(false);
 
 const win = isTauri ? getCurrentWindow() : null;
 const appVersion = __APP_VERSION__;
@@ -100,7 +129,9 @@ let clipboardTimer: number | undefined;
 let updateTimer: number | undefined;
 let saveToken = 0;
 let stopThemeWatch: (() => void) | null = null;
+let compactQuery: MediaQueryList | null = null;
 let shown = false;
+let columnResize: { key: ColumnKey; startX: number; startWidth: number } | null = null;
 
 const chains = computed<ChainDef[]>(() => allChains(settings.value.customChains));
 
@@ -169,29 +200,109 @@ const filtered = computed(() => {
       .toLowerCase()
       .includes(query);
   });
+  return list;
+});
 
-  return list.sort((a, b) => {
-    if (tab.value === "recent") {
-      return (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? "");
-    }
-    return a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+function sortValue(entry: Address, key: SortKey): string {
+  const chain = chainFor(entry);
+  if (key === "asset") return `${chain.symbol} ${chain.network}`;
+  if (key === "label") return entry.label;
+  if (key === "address") return entry.address;
+  return entry.memo;
+}
+
+const sortedFiltered = computed(() => {
+  const direction = sortDirection.value === "asc" ? 1 : -1;
+  return [...filtered.value].sort((a, b) => {
+    const left = sortValue(a, sortKey.value).toLowerCase();
+    const right = sortValue(b, sortKey.value).toLowerCase();
+    if (left === right) return a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+    return (
+      left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" }) * direction
+    );
   });
 });
 
+function toggleSort(key: SortKey): void {
+  if (sortKey.value === key) {
+    sortDirection.value = sortDirection.value === "asc" ? "desc" : "asc";
+    return;
+  }
+  sortKey.value = key;
+  sortDirection.value = "asc";
+}
+
+function tabCount(key: Tab): number {
+  if (key === "all") return addresses.value.length;
+  if (key === "favorites") return favorites.value;
+  return recentCount.value;
+}
+
+const sortedChainFilters = computed(() =>
+  [...chainFilters.value].sort(
+    (a, b) =>
+      b.count - a.count ||
+      `${a.chain.name} ${a.chain.network}`.localeCompare(`${b.chain.name} ${b.chain.network}`),
+  ),
+);
+
+const visibleChainFilters = computed(() => {
+  const source = sortedChainFilters.value;
+  if (showAllChains.value) return source;
+  const visible = source.slice(0, 8);
+  if (chainFilter.value !== "all" && !visible.some((item) => item.chain.id === chainFilter.value)) {
+    const active = source.find((item) => item.chain.id === chainFilter.value);
+    if (active) visible.push(active);
+  }
+  return visible;
+});
+
+const sortedTagFilters = computed(() =>
+  [...tagFilters.value].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+);
+
+const visibleTagFilters = computed(() => {
+  const source = sortedTagFilters.value;
+  if (showAllTags.value) return source;
+  const visible = source.slice(0, 6);
+  if (tagFilter.value !== "all" && !visible.some(([tag]) => tag === tagFilter.value)) {
+    const active = source.find(([tag]) => tag === tagFilter.value);
+    if (active) visible.push(active);
+  }
+  return visible;
+});
+
+const hiddenTagCount = computed(
+  () => sortedTagFilters.value.length - visibleTagFilters.value.length,
+);
+const tableWidth = computed(() => Object.values(columns.value).reduce((sum, width) => sum + width, 0));
+
 const subtitle = computed(() => {
   if (addresses.value.length === 0) return "Store receive addresses and memos for every chain.";
-  const parts = [
-    `${addresses.value.length} ${plural(addresses.value.length, "address", "addresses")}`,
-    `${chainCount.value} ${plural(chainCount.value, "chain")}`,
-    `${favorites.value} ${plural(favorites.value, "favorite")}`,
-  ];
-  return parts.join(" · ");
+  return (
+    `${addresses.value.length} ${plural(addresses.value.length, "address", "addresses")} across ` +
+    `${chainCount.value} ${plural(chainCount.value, "network")} · saved locally`
+  );
 });
 
 const initialChainId = computed(() => lastChainId.value);
 
 const filteredActive = computed(
   () => chainFilter.value !== "all" || tagFilter.value !== "all" || search.value.trim().length > 0,
+);
+
+watch(
+  filtered,
+  (list) => {
+    if (list.length === 0) {
+      detailId.value = null;
+      return;
+    }
+    if (!detailId.value || !list.some((entry) => entry.id === detailId.value)) {
+      detailId.value = list[0].id;
+    }
+  },
+  { immediate: true },
 );
 
 const updatePill = computed(() => {
@@ -322,10 +433,12 @@ async function copyMemo(address: Address): Promise<void> {
 
 function openDetail(address: Address): void {
   detailId.value = address.id;
+  if (compact.value) compactDialogOpen.value = true;
   void markUsed(address);
 }
 
 function openAdd(): void {
+  settingsOpen.value = false;
   editing.value = null;
   dialogError.value = null;
   dialogOpen.value = true;
@@ -333,6 +446,7 @@ function openAdd(): void {
 
 function openEdit(address: Address): void {
   detailId.value = null;
+  compactDialogOpen.value = false;
   editing.value = address;
   dialogError.value = null;
   dialogOpen.value = true;
@@ -366,6 +480,7 @@ async function removeAddress(address: Address): Promise<void> {
   try {
     await deleteAddress(address.id);
     detailId.value = null;
+    compactDialogOpen.value = false;
     await reloadAddresses();
     setNotice("Address deleted.");
   } catch (error) {
@@ -410,6 +525,40 @@ function clearFilters(): void {
   chainFilter.value = "all";
   tagFilter.value = "all";
   tab.value = "all";
+}
+
+function startColumnResize(event: PointerEvent, key: ColumnKey): void {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  columnResize = { key, startX: event.clientX, startWidth: columns.value[key] };
+  window.addEventListener("pointermove", onColumnResize);
+  window.addEventListener("pointerup", stopColumnResize, { once: true });
+  window.addEventListener("pointercancel", stopColumnResize, { once: true });
+  document.body.style.cursor = "col-resize";
+}
+
+function onColumnResize(event: PointerEvent): void {
+  if (!columnResize) return;
+  const minimum = columnResize.key === "actions" ? 62 : 84;
+  const width = Math.max(
+    minimum,
+    Math.round(columnResize.startWidth + event.clientX - columnResize.startX),
+  );
+  columns.value = { ...columns.value, [columnResize.key]: width };
+}
+
+function stopColumnResize(): void {
+  columnResize = null;
+  window.removeEventListener("pointermove", onColumnResize);
+  window.removeEventListener("pointerup", stopColumnResize);
+  window.removeEventListener("pointercancel", stopColumnResize);
+  document.body.style.cursor = "";
+}
+
+function onCompactChange(event: MediaQueryListEvent): void {
+  compact.value = event.matches;
+  if (!event.matches) compactDialogOpen.value = false;
 }
 
 /* Storage file ---------------------------------------------------------------------- */
@@ -698,12 +847,18 @@ function onKeydown(event: KeyboardEvent): void {
       closeDialog();
       return;
     }
-    if (detailId.value) {
+    if (compactDialogOpen.value) {
+      compactDialogOpen.value = false;
       detailId.value = null;
       return;
     }
     if (settingsOpen.value) {
       closeSettings();
+      return;
+    }
+    if (detailId.value) {
+      detailId.value = null;
+      return;
     }
     return;
   }
@@ -727,6 +882,9 @@ function onKeydown(event: KeyboardEvent): void {
 onMounted(async () => {
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("wheel", onWheel, { passive: false });
+  compactQuery = window.matchMedia("(max-width: 1239px)");
+  compact.value = compactQuery.matches;
+  compactQuery.addEventListener("change", onCompactChange);
 
   await refreshSettings();
 
@@ -764,6 +922,8 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("keydown", onKeydown);
   window.removeEventListener("wheel", onWheel);
+  compactQuery?.removeEventListener("change", onCompactChange);
+  stopColumnResize();
   window.clearTimeout(copyTimer);
   window.clearTimeout(noticeTimer);
   window.clearTimeout(settingsNoticeTimer);
@@ -774,7 +934,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden rounded-[12px] border border-line bg-shell">
+  <div class="flex h-full flex-col overflow-hidden rounded-[14px] border border-line bg-shell text-ink">
     <TitleBar>
       <FileChip
         :info="dbInfo"
@@ -785,15 +945,184 @@ onUnmounted(() => {
         @reveal="revealDbFile"
         @recent="openRecentDb"
       />
+      <span class="hidden items-center gap-1.5 text-[0.6rem] text-faint sm:flex">
+        <span
+          class="h-1.5 w-1.5 rounded-full"
+          :class="dbInfo && !dbInfo.exists ? 'bg-danger' : 'bg-positive'"
+        />
+        {{ dbInfo && !dbInfo.exists ? "File missing" : "Local file" }}
+      </span>
     </TitleBar>
 
-    <div class="flex min-h-0 flex-1 px-2 pb-2">
-      <main
-        class="flex min-h-0 flex-1 flex-col rounded-[20px] rounded-tl-[24px] border border-line bg-panel px-5 pb-2.5 pt-4"
-      >
+    <div class="flex min-h-0 flex-1 overflow-hidden">
+      <aside class="flex w-[clamp(190px,15vw,220px)] shrink-0 flex-col border-r border-line bg-sidebar">
+        <div class="px-3 pb-2 pt-3">
+          <button
+            type="button"
+            class="flex h-9 w-full items-center justify-center gap-1.5 rounded-xl bg-accent px-3 text-[0.72rem] font-semibold text-accent-ink shadow-sm transition-opacity duration-100 hover:opacity-90"
+            @click="openAdd"
+          >
+            <Icon name="plus" class="h-3 w-3" />
+            Add address
+          </button>
+        </div>
+
+        <nav class="px-2" aria-label="Address views">
+          <button
+            v-for="item in TABS"
+            :key="item.key"
+            type="button"
+            class="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[0.7rem] font-medium transition-colors duration-100"
+            :class="
+              !settingsOpen && tab === item.key
+                ? 'bg-accent-soft text-ink'
+                : 'text-muted hover:bg-hover hover:text-ink'
+            "
+            @click="tab = item.key; closeSettings()"
+          >
+            <Icon
+              :name="item.icon"
+              class="h-3.5 w-3.5 shrink-0"
+              :class="!settingsOpen && tab === item.key ? 'text-accent' : 'text-faint'"
+            />
+            <span class="flex-1 truncate">{{ item.label }}</span>
+            <span
+              class="tabnum text-[0.58rem]"
+              :class="!settingsOpen && tab === item.key ? 'text-accent' : 'text-faint'"
+              >{{ tabCount(item.key) }}</span
+            >
+          </button>
+        </nav>
+
+        <div class="mt-4 flex min-h-0 flex-1 flex-col px-2">
+          <div class="flex shrink-0 items-center justify-between px-2 pb-1.5">
+            <span class="text-[0.52rem] font-bold uppercase tracking-[0.16em] text-faint"
+              >Networks</span
+            >
+            <Icon name="sliders" class="h-3 w-3 text-faint/80" />
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-y-auto pb-1">
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[0.68rem] font-medium transition-colors duration-100"
+              :class="
+                !settingsOpen && chainFilter === 'all'
+                  ? 'bg-accent-soft text-ink'
+                  : 'text-muted hover:bg-hover hover:text-ink'
+              "
+              @click="chainFilter = 'all'; closeSettings()"
+            >
+              <span class="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-fill text-muted">
+                <Icon name="grid" class="h-3 w-3" />
+              </span>
+              <span class="flex-1 truncate">All chains</span>
+              <span class="tabnum text-[0.58rem] text-faint">{{ addresses.length }}</span>
+            </button>
+
+            <button
+              v-for="item in visibleChainFilters"
+              :key="item.chain.id"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-100"
+              :class="
+                !settingsOpen && chainFilter === item.chain.id
+                  ? 'bg-accent-soft text-ink'
+                  : 'text-muted hover:bg-hover hover:text-ink'
+              "
+              :title="`${item.chain.name} · ${item.chain.network}`"
+              @click="chainFilter = item.chain.id; closeSettings()"
+            >
+              <ChainBadge :chain="item.chain" :size="20" />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[0.68rem] font-medium leading-4">{{
+                  item.chain.name
+                }}</span>
+                <span class="block truncate text-[0.53rem] leading-3 text-faint">{{
+                  item.chain.network
+                }}</span>
+              </span>
+              <span class="tabnum text-[0.58rem] text-faint">{{ item.count }}</span>
+            </button>
+
+            <button
+              v-if="sortedChainFilters.length > 8"
+              type="button"
+              class="mt-1 flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-left text-[0.6rem] font-medium text-accent transition-colors duration-100 hover:bg-hover"
+              @click="showAllChains = !showAllChains"
+            >
+              {{
+                showAllChains
+                  ? "Fewer networks"
+                  : `View all ${sortedChainFilters.length} networks`
+              }}
+              <Icon
+                name="chevron-right"
+                class="h-3 w-3 transition-transform duration-100"
+                :class="showAllChains ? '-rotate-90' : ''"
+              />
+            </button>
+          </div>
+        </div>
+
+        <div class="shrink-0 border-t border-line p-3">
+          <button
+            v-if="updatePill"
+            type="button"
+            class="mb-2 flex w-full items-center gap-1.5 rounded-lg border border-line bg-panel/55 px-2.5 py-1.5 text-left text-[0.58rem] font-medium text-muted transition-colors duration-100 hover:bg-hover hover:text-ink"
+            @click="openSettings"
+          >
+            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-positive" />
+            <span class="truncate">{{ updatePill }}</span>
+          </button>
+
+          <div class="rounded-xl border border-line bg-panel/55 px-3 py-2.5">
+            <div class="flex items-center gap-1.5 text-[0.64rem] font-semibold text-ink">
+              <Icon name="lock" class="h-3 w-3 text-accent" />
+              Private by default
+            </div>
+            <p class="mt-1 text-[0.56rem] leading-4 text-faint">
+              Stored in one local file. No cloud, no telemetry.
+            </p>
+          </div>
+
+          <div
+            class="mt-2.5 flex items-center justify-between gap-2 whitespace-nowrap"
+          >
+            <button
+              type="button"
+              class="flex h-7 items-center gap-1.5 rounded-lg px-1.5 text-[0.64rem] font-medium transition-colors duration-100"
+              :class="
+                settingsOpen
+                  ? 'bg-accent-soft text-ink'
+                  : 'text-muted hover:bg-hover hover:text-ink'
+              "
+              title="Settings (Ctrl + ,)"
+              @click="openSettings"
+            >
+              <Icon name="settings" class="h-3.5 w-3.5" />
+              Settings
+            </button>
+            <button
+              type="button"
+              class="flex items-center gap-1 text-[0.62rem] font-medium text-heart transition-opacity duration-100 hover:opacity-80"
+              title="Support development on Ko-fi"
+              @click="openKoFi"
+            >
+              ❤️ Give Back
+            </button>
+          </div>
+          <div class="mt-2 flex items-center justify-between gap-2 text-[0.54rem] text-faint">
+            <span>Krypto v{{ appVersion }}</span>
+            <span>SQLite</span>
+          </div>
+        </div>
+      </aside>
+
+      <section class="flex min-w-0 flex-1 flex-col bg-panel">
         <SettingsPanel
           v-if="settingsOpen"
-          class="mx-auto w-full max-w-3xl"
+          class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col px-6 pb-4 pt-5"
           :settings="settings"
           :saving="savingSettings"
           :version="appVersion"
@@ -812,60 +1141,30 @@ onUnmounted(() => {
         />
 
         <template v-else>
-          <header class="flex items-start justify-between gap-4">
+          <header class="flex items-start justify-between gap-4 px-6 pb-3 pt-5">
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <h1 class="text-[1.5rem] font-semibold leading-tight tracking-[-0.02em] text-ink">
-                  Addresses
+              <p class="text-[0.54rem] font-bold uppercase tracking-[0.18em] text-faint">
+                Address book
+              </p>
+              <div class="mt-1 flex items-center gap-2.5">
+                <h1
+                  class="display-title text-[2rem] font-semibold leading-none tracking-[-0.025em] text-ink"
+                >
+                  The Folio
                 </h1>
                 <span
                   v-if="addresses.length > 0"
-                  class="rounded-full bg-fill px-1.5 py-0.5 text-[0.6rem] font-medium tabnum text-muted"
+                  class="rounded-full bg-fill px-1.5 py-0.5 text-[0.58rem] font-bold tabnum text-muted"
                   >{{ addresses.length }}</span
                 >
               </div>
-              <p class="mt-0.5 truncate text-[0.72rem] text-faint">{{ subtitle }}</p>
+              <p class="mt-1.5 flex items-center gap-1.5 text-[0.66rem] text-faint">
+                <Icon name="lock" class="h-3 w-3 shrink-0 text-positive" />
+                <span class="truncate">{{ subtitle }}</span>
+              </p>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                class="flex h-8 items-center gap-1.5 rounded-xl bg-accent px-3 text-[0.76rem] font-medium text-accent-ink transition-opacity duration-100 hover:opacity-90"
-                @click="openAdd"
-              >
-                <Icon name="plus" class="h-3 w-3" />
-                Add address
-              </button>
-              <button
-                type="button"
-                aria-label="Settings"
-                title="Settings (Ctrl + ,)"
-                class="grid h-8 w-8 place-items-center rounded-xl border border-line text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
-                @click="openSettings"
-              >
-                <Icon name="settings" class="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </header>
-
-          <div
-            v-if="notice"
-            class="mt-3 flex items-start gap-2 rounded-xl border border-line bg-fill/60 px-3 py-2"
-          >
-            <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-positive" />
-            <p class="min-w-0 flex-1 text-[0.7rem] leading-4 text-muted">{{ notice }}</p>
-            <button
-              type="button"
-              aria-label="Dismiss"
-              class="grid h-5 w-5 shrink-0 place-items-center rounded-md text-faint transition-colors duration-100 hover:bg-panel hover:text-ink"
-              @click="notice = null"
-            >
-              <Icon name="x" class="h-3 w-3" />
-            </button>
-          </div>
-
-          <div class="mt-3 flex items-center gap-2">
-            <div class="relative min-w-0 flex-1">
+            <div class="relative w-[min(20rem,46%)] shrink-0 self-center">
               <Icon
                 name="search"
                 class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
@@ -873,84 +1172,122 @@ onUnmounted(() => {
               <input
                 ref="searchInput"
                 v-model="search"
-                placeholder="Search label, address, memo, tag, or notes"
-                class="field !h-9 selectable pl-8 pr-14 text-[0.76rem]"
+                placeholder="Search labels, addresses, memos…"
+                class="field !h-9 selectable !rounded-full pl-8 pr-14 text-[0.72rem]"
                 spellcheck="false"
               />
               <kbd
-                class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-fill/60 px-1 py-0.5 text-[0.55rem] text-faint"
+                class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-fill/60 px-1 py-0.5 text-[0.52rem] text-faint"
                 >Ctrl F</kbd
               >
             </div>
-            <select
-              v-model="chainFilter"
-              aria-label="Filter by chain"
-              class="h-9 max-w-[11rem] rounded-xl border border-line bg-panel px-2.5 text-[0.72rem] text-ink outline-none focus:border-accent-line"
-            >
-              <option value="all">All chains</option>
-              <option v-for="item in chainFilters" :key="item.chain.id" :value="item.chain.id">
-                {{ item.chain.name }} · {{ item.count }}
-              </option>
-            </select>
-            <select
-              v-model="tagFilter"
-              aria-label="Filter by tag"
-              class="h-9 max-w-[9rem] rounded-xl border border-line bg-panel px-2.5 text-[0.72rem] text-ink outline-none focus:border-accent-line"
-              :disabled="tagFilters.length === 0"
-            >
-              <option value="all">All tags</option>
-              <option v-for="[tag, count] in tagFilters" :key="tag" :value="tag">
-                {{ tag }} · {{ count }}
-              </option>
-            </select>
-          </div>
+          </header>
 
-          <div class="mt-2.5 flex items-center justify-between gap-3">
-            <div class="flex items-center gap-0.5 rounded-lg bg-fill/60 p-0.5">
+          <div class="flex items-center justify-between gap-3 border-b border-line px-6">
+            <div class="flex items-center gap-5">
               <button
                 v-for="item in TABS"
                 :key="item.key"
                 type="button"
-                class="flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[0.72rem] font-medium transition-colors duration-100"
-                :class="
-                  tab === item.key ? 'bg-panel text-ink shadow-sm' : 'text-faint hover:text-ink'
-                "
+                class="relative flex h-9 items-center gap-1.5 text-[0.72rem] font-semibold transition-colors duration-100"
+                :class="tab === item.key ? 'text-ink' : 'text-faint hover:text-ink'"
                 @click="tab = item.key"
               >
-                {{ item.label }}
-                <span class="tabnum text-[0.6rem] text-faint">{{
-                  item.key === "all" ? addresses.length : item.key === "favorites" ? favorites : recentCount
+                {{ item.short }}
+                <span class="tabnum text-[0.58rem] font-normal text-faint">{{
+                  tabCount(item.key)
                 }}</span>
+                <span
+                  v-if="tab === item.key"
+                  class="absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-accent"
+                />
               </button>
             </div>
-            <span class="text-[0.64rem] text-faint">
+            <span class="hidden text-[0.62rem] text-faint sm:block">
               {{ filtered.length }} {{ plural(filtered.length, "match", "matches") }}
             </span>
           </div>
 
-          <div class="mt-2 min-h-0 flex-1 overflow-y-auto scroll-fade pr-1">
+          <div
+            v-if="tagFilters.length > 0"
+            class="flex items-start gap-2 border-b border-line/70 px-6 py-2"
+          >
+            <span
+              class="mt-1 flex shrink-0 items-center gap-1 text-[0.54rem] font-bold uppercase tracking-[0.13em] text-faint"
+            >
+              <Icon name="tag" class="h-3 w-3" />
+              Tags
+            </span>
+            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              <button
+                type="button"
+                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium transition-colors duration-100"
+                :class="
+                  tagFilter === 'all'
+                    ? 'bg-accent text-accent-ink'
+                    : 'bg-fill/70 text-muted hover:bg-hover hover:text-ink'
+                "
+                @click="tagFilter = 'all'"
+              >
+                All
+              </button>
+              <button
+                v-for="[tag, count] in visibleTagFilters"
+                :key="tag"
+                type="button"
+                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium transition-colors duration-100"
+                :class="
+                  tagFilter === tag
+                    ? 'bg-accent-soft text-ink ring-1 ring-accent-line'
+                    : 'bg-fill/70 text-muted hover:bg-hover hover:text-ink'
+                "
+                :title="`${count} ${plural(count, 'address', 'addresses')}`"
+                @click="tagFilter = tag"
+              >
+                {{ tag }}
+              </button>
+              <button
+                v-if="hiddenTagCount > 0"
+                type="button"
+                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
+                @click="showAllTags = true"
+              >
+                +{{ hiddenTagCount }}
+              </button>
+              <button
+                v-else-if="showAllTags && sortedTagFilters.length > 6"
+                type="button"
+                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
+                @click="showAllTags = false"
+              >
+                Less
+              </button>
+            </div>
+          </div>
+
+          <div class="min-h-0 flex-1 overflow-auto">
             <div v-if="loading" class="grid h-full place-items-center">
-              <p class="text-[0.74rem] text-faint">Loading your addresses…</p>
+              <p class="text-[0.72rem] text-faint">Loading your addresses…</p>
             </div>
 
-            <div v-else-if="addresses.length === 0" class="grid h-full place-items-center px-6">
+            <div v-else-if="addresses.length === 0" class="grid h-full place-items-center px-6 py-8">
               <div class="flex max-w-[22rem] flex-col items-center text-center">
                 <span
-                  class="grid h-14 w-14 place-items-center rounded-2xl border border-line bg-fill/40 text-muted"
+                  class="grid h-16 w-16 place-items-center rounded-2xl border border-line bg-inspector text-muted"
                 >
-                  <Icon name="wallet" class="h-6 w-6" />
+                  <Icon name="wallet" class="h-7 w-7" />
                 </span>
-                <h2 class="mt-3 text-[1rem] font-semibold tracking-[-0.015em] text-ink">
-                  Your address book is empty
+                <h2 class="display-title mt-4 text-[1.35rem] font-semibold text-ink">
+                  A blank folio
                 </h2>
-                <p class="mt-1 text-[0.72rem] leading-5 text-faint">
+                <p class="mt-1 text-[0.7rem] leading-5 text-faint">
                   Add a receive address for Bitcoin, XRP, Solana, Hedera, XDC, Ethereum, or any of
                   the 40+ built-in chains. Memos and destination tags are stored too.
                 </p>
                 <div class="mt-3 flex items-center gap-2">
                   <button
                     type="button"
-                    class="flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[0.74rem] font-medium text-accent-ink"
+                    class="flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[0.72rem] font-semibold text-accent-ink transition-opacity duration-100 hover:opacity-90"
                     @click="openAdd"
                   >
                     <Icon name="plus" class="h-3 w-3" />
@@ -958,7 +1295,7 @@ onUnmounted(() => {
                   </button>
                   <button
                     type="button"
-                    class="h-8 rounded-lg border border-line px-3 text-[0.74rem] font-medium text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
+                    class="h-8 rounded-lg border border-line px-3 text-[0.72rem] font-medium text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
                     @click="importData"
                   >
                     Import
@@ -967,15 +1304,17 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-else-if="filtered.length === 0" class="grid h-full place-items-center px-6">
+            <div v-else-if="filtered.length === 0" class="grid h-full place-items-center px-6 py-8">
               <div class="flex max-w-[20rem] flex-col items-center text-center">
                 <span
-                  class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-fill/40 text-muted"
+                  class="grid h-12 w-12 place-items-center rounded-2xl border border-line bg-inspector text-muted"
                 >
                   <Icon name="search" class="h-5 w-5" />
                 </span>
-                <h2 class="mt-4 text-[0.95rem] font-semibold text-ink">No addresses match</h2>
-                <p class="mt-1 text-[0.72rem] leading-5 text-faint">
+                <h2 class="display-title mt-4 text-[1.2rem] font-semibold text-ink">
+                  No addresses match
+                </h2>
+                <p class="mt-1 text-[0.7rem] leading-5 text-faint">
                   Try a different search, chain, or tag.
                 </p>
                 <button
@@ -989,58 +1328,123 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-else class="space-y-1.5 pb-2">
-              <AddressRow
-                v-for="entry in filtered"
-                :key="entry.id"
-                :address="entry"
-                :chain="chainFor(entry)"
-                :copied-field="copiedId === entry.id ? copiedField : null"
-                @open="openDetail"
-                @copy="copyAddress"
-                @copy-memo="copyMemo"
-                @edit="openEdit"
-                @favorite="toggleFavorite"
-              />
-            </div>
+            <table
+              v-else
+              class="min-w-full table-fixed border-separate border-spacing-0 text-left"
+              :style="{ width: `${tableWidth}px` }"
+            >
+              <colgroup>
+                <col :style="{ width: `${columns.asset}px` }" />
+                <col :style="{ width: `${columns.label}px` }" />
+                <col :style="{ width: `${columns.address}px` }" />
+                <col :style="{ width: `${columns.memo}px` }" />
+                <col :style="{ width: `${columns.actions}px` }" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th
+                    v-for="col in SORT_COLUMNS"
+                    :key="col.key"
+                    scope="col"
+                    class="relative border-b border-line bg-panel/95 px-3 py-2 text-left align-middle font-normal backdrop-blur-sm"
+                    :aria-sort="
+                      sortKey === col.key
+                        ? sortDirection === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    "
+                  >
+                    <button
+                      type="button"
+                      class="flex items-center gap-1 text-[0.53rem] font-bold uppercase tracking-[0.14em] transition-colors duration-100"
+                      :class="sortKey === col.key ? 'text-ink' : 'text-faint hover:text-ink'"
+                      @click="toggleSort(col.key)"
+                    >
+                      {{ col.label }}
+                      <span
+                        v-if="sortKey === col.key"
+                        aria-hidden="true"
+                        class="text-[0.58rem] font-normal"
+                        >{{ sortDirection === "asc" ? "↑" : "↓" }}</span
+                      >
+                    </button>
+                    <span
+                      role="separator"
+                      aria-orientation="vertical"
+                      :aria-label="`Resize ${col.label} column`"
+                      class="absolute right-0 top-1/2 z-10 h-4 w-[7px] -translate-y-1/2 cursor-col-resize rounded-full transition-colors duration-100 hover:bg-accent-line"
+                      @pointerdown="startColumnResize($event, col.key)"
+                      @click.stop
+                    />
+                  </th>
+                  <th
+                    scope="col"
+                    class="relative border-b border-line bg-panel/95 px-2 py-2 text-right align-middle font-normal backdrop-blur-sm"
+                  >
+                    <span class="sr-only">Actions</span>
+                    <span
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Resize Actions column"
+                      class="absolute right-0 top-1/2 z-10 h-4 w-[7px] -translate-y-1/2 cursor-col-resize rounded-full transition-colors duration-100 hover:bg-accent-line"
+                      @pointerdown="startColumnResize($event, 'actions')"
+                      @click.stop
+                    />
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <AddressRow
+                  v-for="entry in sortedFiltered"
+                  :key="entry.id"
+                  :address="entry"
+                  :chain="chainFor(entry)"
+                  :copied-field="copiedId === entry.id ? copiedField : null"
+                  :selected="detail?.id === entry.id"
+                  @open="openDetail"
+                  @copy="copyAddress"
+                  @favorite="toggleFavorite"
+                />
+              </tbody>
+            </table>
           </div>
-
-          <footer
-            class="mt-1 flex shrink-0 items-center justify-between gap-3 border-t border-line pt-2 text-[0.62rem] text-faint"
-          >
-            <div class="flex min-w-0 items-center gap-3">
-              <span class="inline-flex items-center gap-1">
-                <Icon name="lock" class="h-3 w-3 text-muted" />
-                Stored locally
-              </span>
-              <span class="hidden truncate sm:inline">
-                {{ addresses.length }}
-                {{ plural(addresses.length, "address", "addresses") }}
-                · {{ chainCount }} {{ plural(chainCount, "chain") }}
-              </span>
-            </div>
-            <div class="flex shrink-0 items-center gap-2.5">
-              <button
-                v-if="updatePill"
-                type="button"
-                class="flex items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[0.6rem] font-medium text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
-                @click="openSettings"
-              >
-                <span class="h-1.5 w-1.5 rounded-full bg-positive" />
-                {{ updatePill }}
-              </button>
-              <button
-                type="button"
-                class="flex items-center gap-1 text-[0.62rem] font-medium text-[#e11d48] transition-colors duration-100 hover:text-[#be123c]"
-                title="Support development on Ko-fi"
-                @click="openKoFi"
-              >
-                ❤️ Give Back
-              </button>
-            </div>
-          </footer>
         </template>
-      </main>
+      </section>
+
+      <AddressInspector
+        v-if="!settingsOpen && !compact"
+        :address="detail"
+        :chain="detailChain"
+        :copied-field="detail && copiedId === detail.id ? copiedField : null"
+        :file-info="dbInfo"
+        @close="detailId = null"
+        @edit="openEdit"
+        @delete="removeAddress"
+        @copy="copyAddress"
+        @copy-memo="copyMemo"
+        @favorite="toggleFavorite"
+      />
+    </div>
+
+    <div
+      v-if="notice"
+      class="pointer-events-none fixed inset-x-0 bottom-5 z-[80] flex justify-center px-4"
+    >
+      <div
+        class="pointer-events-auto flex max-w-[min(32rem,100%)] items-start gap-2 rounded-2xl border border-line bg-panel px-3.5 py-2.5 shadow-[0_16px_40px_rgba(0,0,0,0.18)]"
+      >
+        <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-positive" />
+        <p class="min-w-0 flex-1 text-[0.68rem] leading-4 text-muted">{{ notice }}</p>
+        <button
+          type="button"
+          aria-label="Dismiss"
+          class="grid h-5 w-5 shrink-0 place-items-center rounded-md text-faint transition-colors duration-100 hover:bg-fill hover:text-ink"
+          @click="notice = null"
+        >
+          <Icon name="x" class="h-3 w-3" />
+        </button>
+      </div>
     </div>
 
     <AddressDialog
@@ -1058,10 +1462,11 @@ onUnmounted(() => {
     />
 
     <DetailDialog
+      v-if="compact && compactDialogOpen && !settingsOpen"
       :address="detail"
       :chain="detailChain"
       :copied-field="detail && copiedId === detail.id ? copiedField : null"
-      @close="detailId = null"
+      @close="detailId = null; compactDialogOpen = false"
       @edit="openEdit"
       @delete="removeAddress"
       @copy="copyAddress"

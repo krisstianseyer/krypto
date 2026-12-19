@@ -20,6 +20,8 @@ type IconName =
   | "upload"
   | "lock"
   | "chevron-down"
+  | "chevron-right"
+  | "grid"
   | "more"
   | "external"
   | "sliders"
@@ -124,6 +126,15 @@ withDefaults(defineProps<{ name: IconName; filled?: boolean }>(), { filled: fals
     </template>
     <template v-else-if="name === 'chevron-down'">
       <path d="m6 9 6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevron-right'">
+      <path d="m9 6 6 6-6 6" />
+    </template>
+    <template v-else-if="name === 'grid'">
+      <rect x="4" y="4" width="6" height="6" rx="1.3" />
+      <rect x="14" y="4" width="6" height="6" rx="1.3" />
+      <rect x="4" y="14" width="6" height="6" rx="1.3" />
+      <rect x="14" y="14" width="6" height="6" rx="1.3" />
     </template>
     <template v-else-if="name === 'more'">
       <circle cx="5" cy="12" r="1.1" fill="currentColor" stroke="none" />

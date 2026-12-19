@@ -19,11 +19,13 @@ database file that you choose and can move, back up, or open on another machine.
   chains.
 - Unlimited addresses with search, chain filter, tag filter, Favorites, and Recent.
 - Add/edit dialog with live validation and QR scanning from an image.
-- Address detail view with a scannable QR code and separate copy buttons for address and memo.
+- Folio workspace with a chain sidebar, a sortable and resizable ledger, and a persistent inspector
+  with a scannable QR code and separate copy buttons for address and memo.
 - Lossless JSON backup and spreadsheet-friendly CSV import/export, with duplicate skipping.
 - Portable `.krypto` storage file: create it anywhere, open an existing one, Save As to a new
   location, and reopen recent files from the title bar.
-- Light, dark, and system themes, accent colors, font family and text size, and Ctrl + wheel zoom.
+- Light, dark (warm charcoal), and system modes with four color themes (Folio, Slate, Sage, Rose),
+  accent colors, font family and text size, and Ctrl + wheel zoom.
 - Optional clipboard clearing after copying.
 - Start on sign-in and minimize-to-system-tray settings.
 - Signed GitHub Releases auto-update with a configurable check interval.

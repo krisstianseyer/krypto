@@ -36,6 +36,7 @@ struct Settings {
     auto_start: bool,
     minimize_to_tray: bool,
     theme: String,
+    palette: String,
     accent: String,
     font_family: String,
     font_scale: f64,
@@ -53,6 +54,7 @@ impl Default for Settings {
             auto_start: false,
             minimize_to_tray: false,
             theme: "system".to_string(),
+            palette: "folio".to_string(),
             accent: String::new(),
             font_family: "Verdana".to_string(),
             font_scale: 1.0,
@@ -76,6 +78,9 @@ impl Settings {
         self.zoom = self.zoom.clamp(0.8, 1.8);
         if !matches!(self.theme.as_str(), "light" | "dark" | "system") {
             self.theme = "system".to_string();
+        }
+        if !matches!(self.palette.as_str(), "folio" | "slate" | "sage" | "rose") {
+            self.palette = "folio".to_string();
         }
         if !is_hex_color(&self.accent) {
             self.accent = String::new();

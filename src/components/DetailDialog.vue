@@ -51,29 +51,34 @@ function remove(): void {
     <section
       class="flex max-h-[90%] w-[min(660px,100%)] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
     >
-      <div class="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+      <div class="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
         <div class="flex min-w-0 items-center gap-3">
           <ChainBadge :chain="chain" :size="38" />
           <div class="min-w-0">
+            <p class="truncate text-[0.53rem] font-semibold uppercase tracking-[0.14em] text-accent">
+              {{
+                chain
+                  ? `${chain.symbol} · ${chain.network}`
+                  : `${address.chainName} · ${address.network}`
+              }}
+            </p>
             <div class="flex items-center gap-1.5">
-              <h2 class="truncate text-[1.05rem] font-semibold tracking-[-0.015em] text-ink">
+              <h2
+                class="display-title truncate text-[1.25rem] font-semibold tracking-[-0.015em] text-ink"
+              >
                 {{ address.label }}
               </h2>
               <button
                 type="button"
                 :aria-label="address.favorite ? 'Remove favorite' : 'Add favorite'"
-                class="text-faint transition-colors duration-100 hover:text-ink"
+                class="shrink-0 transition-colors duration-100"
+                :class="address.favorite ? 'text-star' : 'text-faint hover:text-ink'"
                 @click="emit('favorite', address)"
               >
-                <Icon
-                  name="star"
-                  :filled="address.favorite"
-                  class="h-3.5 w-3.5"
-                  :class="address.favorite ? 'text-[#d9a514]' : ''"
-                />
+                <Icon name="star" :filled="address.favorite" class="h-3.5 w-3.5" />
               </button>
             </div>
-            <p class="truncate text-[0.7rem] text-faint">
+            <p class="truncate text-[0.64rem] text-faint">
               {{ chain ? chainLabel(chain) : `${address.chainName} · ${address.network}` }}
             </p>
           </div>

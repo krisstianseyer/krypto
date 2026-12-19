@@ -32,16 +32,21 @@ export async function applyAppearance(settings: Settings): Promise<void> {
   const root = document.documentElement;
   const mode = resolveTheme(settings.theme);
   const dark = mode === "dark";
-  const accent = settings.accent || (dark ? "#ECEDEF" : "#0F1117");
 
   root.classList.toggle("dark", dark);
+  root.dataset.palette = settings.palette;
   root.style.setProperty(
     "--font-family",
     `${settings.fontFamily}, Verdana, Geneva, "Segoe UI", Tahoma, sans-serif`,
   );
   root.style.setProperty("--font-scale", String(settings.fontScale));
-  root.style.setProperty("--accent", accent);
-  root.style.setProperty("--accent-ink", accentInk(accent, dark));
+  if (settings.accent) {
+    root.style.setProperty("--accent", settings.accent);
+    root.style.setProperty("--accent-ink", accentInk(settings.accent, dark));
+  } else {
+    root.style.removeProperty("--accent");
+    root.style.removeProperty("--accent-ink");
+  }
 
   await applyZoom(settings.zoom);
 }
