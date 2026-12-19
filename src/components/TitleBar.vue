@@ -24,7 +24,7 @@ const close = () => void win?.close();
           :src="appIcon"
           alt=""
           draggable="false"
-          class="h-6 w-6 rounded-[7px] shadow-sm"
+          class="h-6 w-6"
         />
         <span class="text-[0.78rem] font-semibold tracking-[-0.01em] text-ink">Krypto</span>
       </span>
