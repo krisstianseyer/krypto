@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "../lib/api";
+import appIcon from "../../src-tauri/icons/icon.png";
 
 const win = isTauri ? getCurrentWindow() : null;
 
@@ -19,22 +20,12 @@ const close = () => void win?.close();
       <span
         class="flex items-center gap-2"
       >
-        <span
-          class="grid h-6 w-6 place-items-center rounded-[7px] bg-accent text-accent-ink shadow-sm"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            class="h-3.5 w-3.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="8" cy="15" r="4" />
-            <path d="M11 12l8-8M16.5 6.5 19 9" />
-          </svg>
-        </span>
+        <img
+          :src="appIcon"
+          alt=""
+          draggable="false"
+          class="h-6 w-6 rounded-[7px] shadow-sm"
+        />
         <span class="text-[0.78rem] font-semibold tracking-[-0.01em] text-ink">Krypto</span>
       </span>
       <span class="h-4 w-px bg-line"></span>
