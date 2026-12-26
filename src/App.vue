@@ -567,6 +567,11 @@ function startSidebarResize(event: PointerEvent): void {
   if (event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
+  try {
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  } catch {
+    /* pointer capture is a nicety; window listeners below still track the drag */
+  }
   sidebarResize.value = {
     startX: event.clientX,
     startWidth: sidebarWidth.value,
@@ -576,6 +581,7 @@ function startSidebarResize(event: PointerEvent): void {
   window.addEventListener("pointerup", stopSidebarResize, { once: true });
   window.addEventListener("pointercancel", stopSidebarResize, { once: true });
   document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
 }
 
 function onSidebarResize(event: PointerEvent): void {
@@ -594,10 +600,16 @@ function stopSidebarResize(): void {
   window.removeEventListener("pointerup", stopSidebarResize);
   window.removeEventListener("pointercancel", stopSidebarResize);
   document.body.style.cursor = "";
+  document.body.style.userSelect = "";
   sidebarResize.value = null;
   if (width !== undefined && width !== settings.value.sidebarWidth) {
     void updateSettings({ sidebarWidth: width });
   }
+}
+
+function resetSidebarWidth(): void {
+  const width = clampSidebarWidth(DEFAULT_SETTINGS.sidebarWidth);
+  if (width !== settings.value.sidebarWidth) void updateSettings({ sidebarWidth: width });
 }
 
 function nudgeSidebar(event: KeyboardEvent): void {
@@ -976,6 +988,7 @@ onUnmounted(() => {
   window.removeEventListener("wheel", onWheel);
   compactQuery?.removeEventListener("change", onCompactChange);
   stopColumnResize();
+  stopSidebarResize();
   window.clearTimeout(copyTimer);
   window.clearTimeout(noticeTimer);
   window.clearTimeout(settingsNoticeTimer);
@@ -1176,14 +1189,23 @@ onUnmounted(() => {
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize sidebar"
+          title="Drag to resize sidebar · Double-click to reset"
           :aria-valuenow="sidebarWidth"
           :aria-valuemin="MIN_SIDEBAR_WIDTH"
           :aria-valuemax="MAX_SIDEBAR_WIDTH"
           tabindex="0"
-          class="absolute -right-[3px] top-0 z-20 h-full w-[7px] cursor-col-resize touch-none outline-none transition-colors duration-100 hover:bg-accent-line focus-visible:bg-accent-line"
+          class="group absolute -right-[7px] top-0 z-20 flex h-full w-[15px] cursor-col-resize touch-none items-center justify-center outline-none transition-colors duration-100 hover:bg-accent-line focus-visible:bg-accent-line"
+          :class="sidebarResize ? 'bg-accent-line' : ''"
           @pointerdown="startSidebarResize"
+          @dblclick="resetSidebarWidth"
           @keydown="nudgeSidebar"
-        />
+        >
+          <span
+            aria-hidden="true"
+            class="h-10 w-[3px] rounded-full bg-faint/60 transition-colors duration-100 group-hover:bg-accent group-focus-visible:bg-accent"
+            :class="sidebarResize ? 'bg-accent' : ''"
+          />
+        </div>
       </aside>
 
       <section class="flex min-w-0 flex-1 flex-col bg-panel">

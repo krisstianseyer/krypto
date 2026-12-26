@@ -1,6 +1,6 @@
 [package]
 name = "krypto"
-version = "1.4.3"
+version = "1.4.4"
 description = "Private address book for dozens of crypto chains"
 authors = ["Krisstian Vega-Seyer"]
 edition = "2021"
