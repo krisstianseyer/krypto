@@ -70,6 +70,24 @@ export const CHAINS: ChainDef[] = [
     color: "#F7931A",
   },
   {
+    id: "btc-testnet",
+    name: "Bitcoin",
+    symbol: "BTC",
+    network: "Bitcoin Testnet",
+    category: "Bitcoin & forks",
+    format: "btc",
+    color: "#F7931A",
+  },
+  {
+    id: "btc-regtest",
+    name: "Bitcoin",
+    symbol: "BTC",
+    network: "Bitcoin Regtest",
+    category: "Bitcoin & forks",
+    format: "btc",
+    color: "#F7931A",
+  },
+  {
     id: "bch",
     name: "Bitcoin Cash",
     symbol: "BCH",
@@ -526,12 +544,92 @@ export function chainFromCustom(chain: CustomChain): ChainDef {
   };
 }
 
+const BUILTIN_BY_ID = new Map(CHAINS.map((chain) => [chain.id, chain]));
+const CUSTOM_MAPS = new WeakMap<CustomChain[], Map<string, ChainDef>>();
+const ALL_CHAINS_CACHE = new WeakMap<CustomChain[], ChainDef[]>();
+
+function customChainMap(custom: CustomChain[]): Map<string, ChainDef> {
+  let map = CUSTOM_MAPS.get(custom);
+  if (!map) {
+    map = new Map(custom.map((chain) => [chain.id, chainFromCustom(chain)]));
+    CUSTOM_MAPS.set(custom, map);
+  }
+  return map;
+}
+
 export function allChains(custom: CustomChain[] = []): ChainDef[] {
-  return [...CHAINS, ...custom.map(chainFromCustom)];
+  if (custom.length === 0) return CHAINS;
+  let all = ALL_CHAINS_CACHE.get(custom);
+  if (!all) {
+    all = [...CHAINS, ...customChainMap(custom).values()];
+    ALL_CHAINS_CACHE.set(custom, all);
+  }
+  return all;
 }
 
 export function chainById(id: string, custom: CustomChain[] = []): ChainDef | undefined {
-  return allChains(custom).find((chain) => chain.id === id);
+  return BUILTIN_BY_ID.get(id) ?? (custom.length > 0 ? customChainMap(custom).get(id) : undefined);
+}
+
+export function isBuiltinChainId(id: string): boolean {
+  return BUILTIN_BY_ID.has(id);
+}
+
+/** Formats whose addresses denote the same account regardless of letter case. */
+const CASE_INSENSITIVE_FORMATS = new Set<AddressFormat>([
+  "evm",
+  "xdc",
+  "btc",
+  "ltc",
+  "ada",
+  "atom",
+  "sei",
+  "inj",
+  "avax",
+  "bnb",
+  "bch",
+  "kaspa",
+  "aptos",
+  "sui",
+  "hbar",
+]);
+
+export function addressIsCaseInsensitive(chainId: string): boolean {
+  const chain = BUILTIN_BY_ID.get(chainId);
+  return chain ? CASE_INSENSITIVE_FORMATS.has(chain.format) : false;
+}
+
+/**
+ * Chains where the memo / destination tag routes the deposit to a specific
+ * account, so the same address with a different tag is a different record.
+ */
+const MEMO_IDENTITY_CHAIN_IDS = new Set([
+  "xrp",
+  "xlm",
+  "atom",
+  "hbar",
+  "sol",
+  "bnb-beacon",
+  "xdc",
+  "usdt-sol",
+  "usdc-sol",
+  "render",
+]);
+
+export function memoIsPartOfIdentity(chainId: string): boolean {
+  return MEMO_IDENTITY_CHAIN_IDS.has(chainId);
+}
+
+/**
+ * Canonical identity used for duplicate detection. Case is folded only for
+ * case-insensitive formats; case-sensitive addresses (Base58, etc.) keep
+ * their exact spelling. Browser preview and the desktop backend share this.
+ */
+export function identityKey(chainId: string, address: string, memo = ""): string {
+  const trimmed = address.trim();
+  const normalized = addressIsCaseInsensitive(chainId) ? trimmed.toLowerCase() : trimmed;
+  const memoPart = memoIsPartOfIdentity(chainId) ? `\n${memo.trim()}` : "";
+  return `${chainId}\n${normalized}${memoPart}`;
 }
 
 export function chainLabel(chain: ChainDef): string {

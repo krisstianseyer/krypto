@@ -6,6 +6,21 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+
+# Refuse to release when the version manifests disagree.
+$pkgVersion = (Get-Content (Join-Path $root "package.json") -Raw | ConvertFrom-Json).version
+$tauriVersion = (Get-Content (Join-Path $root "src-tauri\tauri.conf.json") -Raw | ConvertFrom-Json).version
+$cargoText = Get-Content (Join-Path $root "src-tauri\Cargo.toml") -Raw
+$cargoVersion = if ($cargoText -match '(?m)^version\s*=\s*"([^"]+)"') { $Matches[1] } else { $null }
+if ($pkgVersion -ne $Version -or $tauriVersion -ne $Version -or $cargoVersion -ne $Version) {
+  throw "Version mismatch: package.json=$pkgVersion tauri.conf.json=$tauriVersion Cargo.toml=$cargoVersion requested=$Version. Bump all manifests together."
+}
+# Select the installer built for this version when present; never silently
+# ship a stale artifact from a previous build.
+$expectedInstaller = Join-Path $root "src-tauri\target\release\bundle\nsis\Krypto_${Version}_x64-setup.exe"
+if ((Test-Path $expectedInstaller) -and (Get-Item $expectedInstaller).LastWriteTime -lt (Get-Date).AddDays(-1)) {
+  throw "Expected installer $expectedInstaller is stale (>1 day old). Rebuild before releasing."
+}
 $target = Join-Path $root "src-tauri\target\release"
 $out = Join-Path $root "releases\$Version"
 New-Item -ItemType Directory -Force $out | Out-Null

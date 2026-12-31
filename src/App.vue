@@ -16,9 +16,10 @@ import {
   DEFAULT_SETTINGS,
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  chunkedDelayMs,
   clampSidebarWidth,
   copyToClipboard,
-  createDatabase,
+  createDatabaseGrant,
   deleteAddress,
   getDbInfo,
   getWindowState,
@@ -26,21 +27,22 @@ import {
   isTauri,
   listAddresses,
   loadSettings,
-  openDatabase,
+  openDatabaseGrant,
   openKoFi,
-  pickKryptoCreatePath,
-  pickKryptoOpenPath,
-  pickOpenPath,
-  pickSavePath,
+  openRecentDatabase,
+  pickAndReadBackup,
+  pickCreateDatabaseGrant,
+  pickOpenDatabaseGrant,
+  pickSaveDatabaseGrant,
   plural,
   readClipboard,
-  readTextFile,
   recordUse,
+  restoreAddresses,
   saveAddress,
-  saveDatabaseAs,
+  saveDatabaseAsGrant,
   saveSettings,
+  saveTextFileWithDialog,
   showDatabaseInFolder,
-  writeTextFile,
   type Address,
   type AddressInput,
   type DbInfo,
@@ -53,7 +55,7 @@ import {
   type CustomChain,
 } from "./lib/chains";
 import { applyAppearance, clampZoom, watchSystemTheme } from "./lib/theme";
-import { exportCsv, parseBackup, toJson } from "./lib/transfer";
+import { classifyEntries, exportCsv, parseBackup, toJson } from "./lib/transfer";
 import {
   checkForUpdate,
   installUpdate,
@@ -98,6 +100,16 @@ const detailId = ref<string | null>(null);
 const copiedId = ref<string | null>(null);
 const copiedField = ref<"address" | "memo" | null>(null);
 const search = ref("");
+const debouncedSearch = ref("");
+const visibleLimit = ref(250);
+let searchTimer: number | undefined;
+watch(search, (value) => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    debouncedSearch.value = value;
+  }, 150);
+});
+
 const tab = ref<Tab>("all");
 const chainFilter = ref("all");
 const tagFilter = ref("all");
@@ -186,26 +198,29 @@ const tagFilters = computed(() => {
 
 const allTags = computed(() => tagFilters.value.map(([tag]) => tag));
 
+const searchIndex = computed(() => {
+  const index = new Map<string, string>();
+  for (const entry of addresses.value) {
+    index.set(
+      entry.id,
+      [entry.label, entry.address, entry.memo, entry.notes, entry.chainName, entry.network, entry.tags.join(" ")]
+        .join(" ")
+        .toLowerCase(),
+    );
+  }
+  return index;
+});
+
 const filtered = computed(() => {
-  const query = search.value.trim().toLowerCase();
+  const query = debouncedSearch.value.trim().toLowerCase();
+  const index = searchIndex.value;
   const list = addresses.value.filter((entry) => {
     if (tab.value === "favorites" && !entry.favorite) return false;
     if (tab.value === "recent" && !entry.lastUsedAt) return false;
     if (chainFilter.value !== "all" && entry.chainId !== chainFilter.value) return false;
     if (tagFilter.value !== "all" && !entry.tags.includes(tagFilter.value)) return false;
     if (!query) return true;
-    return [
-      entry.label,
-      entry.address,
-      entry.memo,
-      entry.notes,
-      entry.chainName,
-      entry.network,
-      entry.tags.join(" "),
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(query);
+    return index.get(entry.id)?.includes(query) ?? false;
   });
   return list;
 });
@@ -217,6 +232,15 @@ function sortValue(entry: Address, key: SortKey): string {
   if (key === "address") return entry.address;
   return entry.memo;
 }
+
+watch(
+  () => [debouncedSearch.value, tab.value, chainFilter.value, tagFilter.value, sortKey.value, sortDirection.value],
+  () => {
+    visibleLimit.value = 250;
+  },
+);
+
+const pagedFiltered = computed(() => sortedFiltered.value.slice(0, visibleLimit.value));
 
 const sortedFiltered = computed(() => {
   const direction = sortDirection.value === "asc" ? 1 : -1;
@@ -367,6 +391,8 @@ async function refreshSettings(): Promise<void> {
   }
 }
 
+let settingsSaveTimer: number | undefined;
+
 async function updateSettings(patch: Partial<Settings>): Promise<void> {
   const next = { ...settings.value, ...patch };
   settings.value = next;
@@ -374,17 +400,25 @@ async function updateSettings(patch: Partial<Settings>): Promise<void> {
 
   const token = ++saveToken;
   savingSettings.value = true;
-  try {
-    const saved = await saveSettings(next);
-    if (token === saveToken) {
-      settings.value = saved;
-      scheduleUpdateChecks();
+  // Coalesce rapid changes (zoom wheel, sliders) into one trailing save;
+  // the backend serializes writers and api.saveSettings queues calls.
+  window.clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = window.setTimeout(async () => {
+    try {
+      const saved = await saveSettings(settings.value);
+      if (token === saveToken) {
+        settings.value = saved;
+        scheduleUpdateChecks();
+      }
+    } catch {
+      if (token === saveToken) {
+        setSettingsNotice("Could not save settings. Your changes may not persist.");
+        await refreshSettings();
+      }
+    } finally {
+      if (token === saveToken) savingSettings.value = false;
     }
-  } catch {
-    if (token === saveToken) await refreshSettings();
-  } finally {
-    if (token === saveToken) savingSettings.value = false;
-  }
+  }, 200);
 }
 
 function addCustomChain(chain: CustomChain): void {
@@ -534,6 +568,17 @@ function clearFilters(): void {
   tab.value = "all";
 }
 
+function nudgeColumn(event: KeyboardEvent, key: ColumnKey): void {
+  const step = event.key === "ArrowLeft" ? -10 : event.key === "ArrowRight" ? 10 : 0;
+  if (!step) return;
+  event.preventDefault();
+  const minimum = key === "actions" ? 62 : 84;
+  columns.value = {
+    ...columns.value,
+    [key]: Math.max(minimum, columns.value[key] + (event.shiftKey ? step / 5 : step)),
+  };
+}
+
 function startColumnResize(event: PointerEvent, key: ColumnKey): void {
   if (event.button !== 0) return;
   event.preventDefault();
@@ -635,16 +680,6 @@ async function refreshDbInfo(): Promise<void> {
   }
 }
 
-function directoryOf(path: string): string {
-  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
-  return index > 0 ? path.slice(0, index) : "";
-}
-
-function baseName(path: string): string {
-  const index = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
-  return index >= 0 ? path.slice(index + 1) : path;
-}
-
 async function useDatabase(info: DbInfo, message: string): Promise<void> {
   dbInfo.value = info;
   search.value = "";
@@ -663,17 +698,11 @@ async function createDbFile(): Promise<void> {
     return;
   }
   if (!dbInfo.value || dbBusy.value) return;
-  const folder = directoryOf(dbInfo.value.defaultPath);
-  const preferred =
-    dbInfo.value.defaultPath === dbInfo.value.path
-      ? "Krypto-2.krypto"
-      : baseName(dbInfo.value.defaultPath);
-  const suggested = folder ? `${folder}\\${preferred}` : preferred;
-  const path = await pickKryptoCreatePath(suggested);
-  if (!path) return;
+  const grant = await pickCreateDatabaseGrant();
+  if (!grant) return;
   dbBusy.value = true;
   try {
-    const info = await createDatabase(path);
+    const info = await createDatabaseGrant(grant);
     await useDatabase(info, `Created ${info.name}.`);
   } catch (error) {
     setNotice(prettyError(error));
@@ -686,7 +715,7 @@ async function openDbPath(path: string): Promise<void> {
   if (dbBusy.value) return;
   dbBusy.value = true;
   try {
-    const info = await openDatabase(path);
+    const info = await openRecentDatabase(path);
     await useDatabase(info, `Opened ${info.name}.`);
   } catch (error) {
     setNotice(prettyError(error));
@@ -701,9 +730,17 @@ async function openDbFile(): Promise<void> {
     return;
   }
   if (dbBusy.value) return;
-  const path = await pickKryptoOpenPath();
-  if (!path) return;
-  await openDbPath(path);
+  const grant = await pickOpenDatabaseGrant();
+  if (!grant) return;
+  dbBusy.value = true;
+  try {
+    const info = await openDatabaseGrant(grant);
+    await useDatabase(info, `Opened ${info.name}.`);
+  } catch (error) {
+    setNotice(prettyError(error));
+  } finally {
+    dbBusy.value = false;
+  }
 }
 
 async function openRecentDb(path: string): Promise<void> {
@@ -721,13 +758,11 @@ async function saveDbAs(): Promise<void> {
     return;
   }
   if (!dbInfo.value || dbBusy.value) return;
-  const folder = directoryOf(dbInfo.value.path);
-  const suggested = folder ? `${folder}\\${dbInfo.value.name}` : dbInfo.value.name;
-  const path = await pickKryptoCreatePath(suggested);
-  if (!path) return;
+  const grant = await pickSaveDatabaseGrant();
+  if (!grant) return;
   dbBusy.value = true;
   try {
-    const info = await saveDatabaseAs(path);
+    const info = await saveDatabaseAsGrant(grant);
     dbInfo.value = info;
     setNotice(`Saved as ${info.name}.`);
   } catch (error) {
@@ -761,9 +796,8 @@ async function exportData(format: "json" | "csv"): Promise<void> {
   const name = backupName(format);
   try {
     if (isTauri) {
-      const path = await pickSavePath(name);
-      if (!path) return;
-      await writeTextFile(path, content);
+      const saved = await saveTextFileWithDialog(name, content);
+      if (!saved) return;
     } else {
       const blob = new Blob([content], { type: format === "json" ? "application/json" : "text/csv" });
       const url = URL.createObjectURL(blob);
@@ -806,16 +840,15 @@ async function importData(): Promise<void> {
   try {
     let text: string | null = null;
     if (isTauri) {
-      const path = await pickOpenPath();
-      if (!path) return;
-      text = await readTextFile(path);
+      text = await pickAndReadBackup();
+      if (!text) return;
     } else {
       text = await pickBrowserFile();
     }
     if (!text) return;
 
     const parsed = parseBackup(text);
-    if (parsed.entries.length === 0) {
+    if (parsed.entries.length === 0 && parsed.fullAddresses.length === 0) {
       setDataNotice("No addresses were found in that file.");
       return;
     }
@@ -826,12 +859,29 @@ async function importData(): Promise<void> {
       await updateSettings({ customChains: [...settings.value.customChains, ...additions] });
     }
 
-    const result = await importAddresses(parsed.entries);
+    const mergedCustoms = [...settings.value.customChains, ...additions];
+    let result;
+    let skippedExtra = 0;
+    let previewNote = "";
+    if (parsed.mode === "restore") {
+      result = await restoreAddresses(parsed.fullAddresses);
+    } else {
+      // Import preview: classify against the live address book first.
+      const classified = classifyEntries(parsed.entries, addresses.value, mergedCustoms);
+      skippedExtra = classified.duplicates + classified.invalid.length;
+      if (classified.invalid.length > 0) {
+        previewNote = ` Invalid: ${classified.invalid[0].label} (${classified.invalid[0].reason})`;
+      }
+      result = classified.valid.length > 0 ? await importAddresses(classified.valid) : { imported: 0, skipped: 0, problems: [] };
+    }
     await reloadAddresses();
-    const skipped = result.skipped + parsed.skipped;
+    const skipped = result.skipped + parsed.skipped + skippedExtra;
+    const problems = [...parsed.problems, ...(result.problems ?? [])];
     setDataNotice(
-      `Imported ${result.imported} ${plural(result.imported, "address", "addresses")}` +
-        (skipped > 0 ? `; skipped ${skipped} duplicate or invalid ${plural(skipped, "entry", "entries")}.` : "."),
+      `${parsed.mode === "restore" ? "Restored" : "Imported"} ${result.imported} ${plural(result.imported, "address", "addresses")}` +
+        (skipped > 0 ? `; skipped ${skipped} duplicate or invalid ${plural(skipped, "entry", "entries")}.` : ".") +
+        previewNote +
+        (problems.length > 0 ? ` First problem: ${problems[0]}` : ""),
     );
   } catch (error) {
     setDataNotice(prettyError(error));
@@ -840,14 +890,26 @@ async function importData(): Promise<void> {
 
 /* Updates -------------------------------------------------------------------------- */
 
+let nextUpdateCheckAt = 0;
+
 function scheduleUpdateChecks(): void {
   window.clearTimeout(updateTimer);
   if (!isTauri || !settings.value.autoUpdate) return;
-  const delay = Math.max(60, settings.value.updateIntervalSeconds) * 1000;
-  updateTimer = window.setTimeout(async () => {
-    await checkUpdates(false);
-    scheduleUpdateChecks();
-  }, delay);
+  nextUpdateCheckAt = Date.now() + Math.max(60, settings.value.updateIntervalSeconds) * 1000;
+  const step = (): void => {
+    const remaining = nextUpdateCheckAt - Date.now();
+    if (remaining > 0) {
+      // chunkedDelayMs caps at the JS timer limit (~24.8 days); long
+      // intervals (up to 30 days) wake up and re-arm instead of overflowing.
+      updateTimer = window.setTimeout(step, chunkedDelayMs(remaining));
+      return;
+    }
+    void (async () => {
+      await checkUpdates(false);
+      scheduleUpdateChecks();
+    })();
+  };
+  updateTimer = window.setTimeout(step, chunkedDelayMs(nextUpdateCheckAt - Date.now()));
 }
 
 async function checkUpdates(manual: boolean): Promise<void> {
@@ -933,11 +995,12 @@ function onKeydown(event: KeyboardEvent): void {
   }
   if (mod && event.key.toLowerCase() === "f") {
     event.preventDefault();
-    if (!settingsOpen.value) searchInput.value?.focus();
+    if (!settingsOpen.value && !dialogOpen.value) searchInput.value?.focus();
     return;
   }
   if (mod && event.key === ",") {
     event.preventDefault();
+    if (dialogOpen.value) return;
     if (settingsOpen.value) closeSettings();
     else openSettings();
   }
@@ -1010,7 +1073,7 @@ onUnmounted(() => {
         @reveal="revealDbFile"
         @recent="openRecentDb"
       />
-      <span class="hidden items-center gap-1.5 text-[0.6rem] text-faint sm:flex">
+      <span class="hidden items-center gap-1.5 text-[0.68rem] text-faint sm:flex">
         <span
           class="h-1.5 w-1.5 rounded-full"
           :class="dbInfo && !dbInfo.exists ? 'bg-danger' : 'bg-positive'"
@@ -1055,7 +1118,7 @@ onUnmounted(() => {
             />
             <span class="flex-1 truncate">{{ item.label }}</span>
             <span
-              class="tabnum text-[0.58rem]"
+              class="tabnum text-[0.68rem]"
               :class="!settingsOpen && tab === item.key ? 'text-accent' : 'text-faint'"
               >{{ tabCount(item.key) }}</span
             >
@@ -1064,7 +1127,7 @@ onUnmounted(() => {
 
         <div class="mt-4 flex min-h-0 flex-1 flex-col px-2">
           <div class="flex shrink-0 items-center justify-between px-2 pb-1.5">
-            <span class="text-[0.52rem] font-bold uppercase tracking-[0.16em] text-faint"
+            <span class="text-[0.64rem] font-bold uppercase tracking-[0.16em] text-faint"
               >Networks</span
             >
             <Icon name="sliders" class="h-3 w-3 text-faint/80" />
@@ -1085,7 +1148,7 @@ onUnmounted(() => {
                 <Icon name="grid" class="h-3 w-3" />
               </span>
               <span class="flex-1 truncate">All chains</span>
-              <span class="tabnum text-[0.58rem] text-faint">{{ addresses.length }}</span>
+              <span class="tabnum text-[0.68rem] text-faint">{{ addresses.length }}</span>
             </button>
 
             <button
@@ -1106,17 +1169,17 @@ onUnmounted(() => {
                 <span class="block truncate text-[0.68rem] font-medium leading-4">{{
                   item.chain.name
                 }}</span>
-                <span class="block truncate text-[0.53rem] leading-3 text-faint">{{
+                <span class="block truncate text-[0.64rem] leading-3 text-faint">{{
                   item.chain.network
                 }}</span>
               </span>
-              <span class="tabnum text-[0.58rem] text-faint">{{ item.count }}</span>
+              <span class="tabnum text-[0.68rem] text-faint">{{ item.count }}</span>
             </button>
 
             <button
               v-if="sortedChainFilters.length > 8"
               type="button"
-              class="mt-1 flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-left text-[0.6rem] font-medium text-accent transition-colors duration-100 hover:bg-hover"
+              class="mt-1 flex w-full items-center gap-1 rounded-lg px-2 py-1.5 text-left text-[0.68rem] font-medium text-accent transition-colors duration-100 hover:bg-hover"
               @click="showAllChains = !showAllChains"
             >
               {{
@@ -1137,7 +1200,7 @@ onUnmounted(() => {
           <button
             v-if="updatePill"
             type="button"
-            class="mb-2 flex w-full items-center gap-1.5 rounded-lg border border-line bg-panel/55 px-2.5 py-1.5 text-left text-[0.58rem] font-medium text-muted transition-colors duration-100 hover:bg-hover hover:text-ink"
+            class="mb-2 flex w-full items-center gap-1.5 rounded-lg border border-line bg-panel/55 px-2.5 py-1.5 text-left text-[0.68rem] font-medium text-muted transition-colors duration-100 hover:bg-hover hover:text-ink"
             @click="openSettings"
           >
             <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-positive" />
@@ -1149,7 +1212,7 @@ onUnmounted(() => {
               <Icon name="lock" class="h-3 w-3 text-accent" />
               Private by default
             </div>
-            <p class="mt-1 text-[0.56rem] leading-4 text-faint">
+            <p class="mt-1 text-[0.66rem] leading-4 text-faint">
               Stored in one local file. No cloud, no telemetry.
             </p>
           </div>
@@ -1173,14 +1236,14 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
-              class="flex items-center gap-1 text-[0.62rem] font-medium text-heart transition-opacity duration-100 hover:opacity-80"
+              class="flex items-center gap-1 text-[0.68rem] font-medium text-heart transition-opacity duration-100 hover:opacity-80"
               title="Support development on Ko-fi"
               @click="openKoFi"
             >
               ❤️ Give Back
             </button>
           </div>
-          <div class="mt-2 flex items-center justify-between gap-2 text-[0.54rem] text-faint">
+          <div class="mt-2 flex items-center justify-between gap-2 text-[0.66rem] text-faint">
             <span>Krypto v{{ appVersion }}</span>
             <span>SQLite</span>
           </div>
@@ -1232,7 +1295,7 @@ onUnmounted(() => {
         <template v-else>
           <header class="flex items-start justify-between gap-4 px-6 pb-3 pt-5">
             <div class="min-w-0">
-              <p class="text-[0.54rem] font-bold uppercase tracking-[0.18em] text-faint">
+              <p class="text-[0.66rem] font-bold uppercase tracking-[0.18em] text-faint">
                 Address book
               </p>
               <div class="mt-1 flex items-center gap-2.5">
@@ -1243,7 +1306,7 @@ onUnmounted(() => {
                 </h1>
                 <span
                   v-if="addresses.length > 0"
-                  class="rounded-full bg-fill px-1.5 py-0.5 text-[0.58rem] font-bold tabnum text-muted"
+                  class="rounded-full bg-fill px-1.5 py-0.5 text-[0.68rem] font-bold tabnum text-muted"
                   >{{ addresses.length }}</span
                 >
               </div>
@@ -1266,7 +1329,7 @@ onUnmounted(() => {
                 spellcheck="false"
               />
               <kbd
-                class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-fill/60 px-1 py-0.5 text-[0.52rem] text-faint"
+                class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded border border-line bg-fill/60 px-1 py-0.5 text-[0.64rem] text-faint"
                 >Ctrl F</kbd
               >
             </div>
@@ -1283,7 +1346,7 @@ onUnmounted(() => {
                 @click="tab = item.key"
               >
                 {{ item.short }}
-                <span class="tabnum text-[0.58rem] font-normal text-faint">{{
+                <span class="tabnum text-[0.68rem] font-normal text-faint">{{
                   tabCount(item.key)
                 }}</span>
                 <span
@@ -1292,7 +1355,7 @@ onUnmounted(() => {
                 />
               </button>
             </div>
-            <span class="hidden text-[0.62rem] text-faint sm:block">
+            <span class="hidden text-[0.68rem] text-faint sm:block">
               {{ filtered.length }} {{ plural(filtered.length, "match", "matches") }}
             </span>
           </div>
@@ -1302,7 +1365,7 @@ onUnmounted(() => {
             class="flex items-start gap-2 border-b border-line/70 px-6 py-2"
           >
             <span
-              class="mt-1 flex shrink-0 items-center gap-1 text-[0.54rem] font-bold uppercase tracking-[0.13em] text-faint"
+              class="mt-1 flex shrink-0 items-center gap-1 text-[0.66rem] font-bold uppercase tracking-[0.13em] text-faint"
             >
               <Icon name="tag" class="h-3 w-3" />
               Tags
@@ -1310,7 +1373,7 @@ onUnmounted(() => {
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
               <button
                 type="button"
-                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium transition-colors duration-100"
+                class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium transition-colors duration-100"
                 :class="
                   tagFilter === 'all'
                     ? 'bg-accent text-accent-ink'
@@ -1324,7 +1387,7 @@ onUnmounted(() => {
                 v-for="[tag, count] in visibleTagFilters"
                 :key="tag"
                 type="button"
-                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium transition-colors duration-100"
+                class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium transition-colors duration-100"
                 :class="
                   tagFilter === tag
                     ? 'bg-accent-soft text-ink ring-1 ring-accent-line'
@@ -1338,7 +1401,7 @@ onUnmounted(() => {
               <button
                 v-if="hiddenTagCount > 0"
                 type="button"
-                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
+                class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
                 @click="showAllTags = true"
               >
                 +{{ hiddenTagCount }}
@@ -1346,7 +1409,7 @@ onUnmounted(() => {
               <button
                 v-else-if="showAllTags && sortedTagFilters.length > 6"
                 type="button"
-                class="rounded-full px-2 py-0.5 text-[0.6rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
+                class="rounded-full px-2 py-0.5 text-[0.68rem] font-medium text-faint transition-colors duration-100 hover:bg-hover hover:text-ink"
                 @click="showAllTags = false"
               >
                 Less
@@ -1446,7 +1509,7 @@ onUnmounted(() => {
                   >
                     <button
                       type="button"
-                      class="flex items-center gap-1 text-[0.53rem] font-bold uppercase tracking-[0.14em] transition-colors duration-100"
+                      class="flex items-center gap-1 text-[0.64rem] font-bold uppercase tracking-[0.14em] transition-colors duration-100"
                       :class="sortKey === col.key ? 'text-ink' : 'text-faint hover:text-ink'"
                       @click="toggleSort(col.key)"
                     >
@@ -1454,16 +1517,19 @@ onUnmounted(() => {
                       <span
                         v-if="sortKey === col.key"
                         aria-hidden="true"
-                        class="text-[0.58rem] font-normal"
+                        class="text-[0.68rem] font-normal"
                         >{{ sortDirection === "asc" ? "↑" : "↓" }}</span
                       >
                     </button>
                     <span
                       role="separator"
+                      tabindex="0"
                       aria-orientation="vertical"
-                      :aria-label="`Resize ${col.label} column`"
+                      :aria-label="`Resize ${col.label} column (arrow keys)`"
+                      :aria-valuenow="columns[col.key]"
                       class="absolute right-0 top-1/2 z-10 h-4 w-[7px] -translate-y-1/2 cursor-col-resize rounded-full transition-colors duration-100 hover:bg-accent-line"
                       @pointerdown="startColumnResize($event, col.key)"
+                      @keydown="nudgeColumn($event, col.key)"
                       @click.stop
                     />
                   </th>
@@ -1474,10 +1540,13 @@ onUnmounted(() => {
                     <span class="sr-only">Actions</span>
                     <span
                       role="separator"
+                      tabindex="0"
                       aria-orientation="vertical"
-                      aria-label="Resize Actions column"
+                      aria-label="Resize Actions column (arrow keys)"
+                      :aria-valuenow="columns.actions"
                       class="absolute right-0 top-1/2 z-10 h-4 w-[7px] -translate-y-1/2 cursor-col-resize rounded-full transition-colors duration-100 hover:bg-accent-line"
                       @pointerdown="startColumnResize($event, 'actions')"
+                      @keydown="nudgeColumn($event, 'actions')"
                       @click.stop
                     />
                   </th>
@@ -1485,7 +1554,7 @@ onUnmounted(() => {
               </thead>
               <tbody>
                 <AddressRow
-                  v-for="entry in sortedFiltered"
+                  v-for="entry in pagedFiltered"
                   :key="entry.id"
                   :address="entry"
                   :chain="chainFor(entry)"
@@ -1497,6 +1566,21 @@ onUnmounted(() => {
                 />
               </tbody>
             </table>
+            <div
+              v-if="sortedFiltered.length > pagedFiltered.length"
+              class="flex items-center justify-center gap-3 border-t border-line px-4 py-3"
+            >
+              <p class="text-[0.68rem] text-muted" role="status">
+                Showing {{ pagedFiltered.length }} of {{ sortedFiltered.length }} addresses
+              </p>
+              <button
+                type="button"
+                class="h-8 rounded-lg border border-line px-3 text-[0.72rem] font-medium text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
+                @click="visibleLimit += 500"
+              >
+                Show 500 more
+              </button>
+            </div>
           </div>
         </template>
       </section>
@@ -1518,6 +1602,8 @@ onUnmounted(() => {
 
     <div
       v-if="notice"
+      role="status"
+      aria-live="polite"
       class="pointer-events-none fixed inset-x-0 bottom-5 z-[80] flex justify-center px-4"
     >
       <div

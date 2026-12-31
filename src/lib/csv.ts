@@ -17,11 +17,31 @@ const HEADERS = [
   "use_count",
 ] as const;
 
-function escape(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
+/**
+ * Neutralize spreadsheet formula injection (CSV injection) for Excel /
+ * LibreOffice: a cell whose first non-whitespace character is one of
+ * = + - @ | % (or that starts with a tab/CR control) can be executed as a
+ * formula/DDE when opened. Prefixing with a single quote forces text.
+ * JSON backup remains the lossless format; CSV export is spreadsheet-safe.
+ */
+export function neutralizeFormula(value: string): string {
+  const stripped = value.replace(/^[\s\u0000-\u001f\u007f]+/, "");
+  if (/^[=+\-@|%]/.test(stripped) || /^[\t\r\n]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
 }
 
-export function toCsv(addresses: Address[]): string {
+function unneutralizeFormula(value: string): string {
+  return /^'\s*[=+\-@|%]/.test(value) ? value.slice(1) : value;
+}
+
+function escape(value: string, spreadsheetSafe: boolean): string {
+  const safe = spreadsheetSafe ? neutralizeFormula(value) : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function toCsv(addresses: Address[], spreadsheetSafe = true): string {
   const lines = [HEADERS.join(",")];
   for (const entry of addresses) {
     const row = [
@@ -40,7 +60,7 @@ export function toCsv(addresses: Address[]): string {
       entry.lastUsedAt ?? "",
       String(entry.useCount),
     ];
-    lines.push(row.map(escape).join(","));
+    lines.push(row.map((value) => escape(value, spreadsheetSafe)).join(","));
   }
   return `${lines.join("\r\n")}\r\n`;
 }
@@ -89,7 +109,7 @@ export function parseCsv(text: string): Record<string, string>[] {
   return rows.slice(1).map((values) => {
     const record: Record<string, string> = {};
     header.forEach((key, index) => {
-      record[key] = values[index]?.trim() ?? "";
+      record[key] = unneutralizeFormula(values[index]?.trim() ?? "");
     });
     return record;
   });

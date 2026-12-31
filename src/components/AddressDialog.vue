@@ -9,11 +9,12 @@ import {
   type CustomChain,
 } from "../lib/chains";
 import { validateAddress, validateMemo } from "../lib/validate";
+import { parseQrPayload } from "../lib/qr";
+import { useFocusTrap } from "../lib/focus";
 import type { Address, AddressInput } from "../lib/api";
 import ChainPicker from "./ChainPicker.vue";
 import Icon from "./Icon.vue";
 import Toggle from "./Toggle.vue";
-import jsQR from "jsqr";
 
 const props = defineProps<{
   open: boolean;
@@ -42,8 +43,11 @@ const favorite = ref(false);
 const touched = ref(false);
 const scanning = ref(false);
 const scanError = ref<string | null>(null);
+const scanNote = ref<string | null>(null);
 const addressInput = ref<HTMLInputElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
+const dialogRoot = ref<HTMLElement | null>(null);
+useFocusTrap(dialogRoot, computed(() => props.open));
 
 const chain = computed(() => props.chains.find((item) => item.id === chainId.value));
 const addressCheck = computed(() => validateAddress(chain.value, address.value));
@@ -80,6 +84,7 @@ function reset(): void {
   favorite.value = entry?.favorite ?? false;
   touched.value = false;
   scanError.value = null;
+  scanNote.value = null;
 }
 
 watch(
@@ -121,53 +126,21 @@ function save(): void {
   });
 }
 
-function parseQrPayload(raw: string): { address: string; memo: string; chainId: string | null } {
-  let value = raw.trim();
-  let memoValue = "";
-  let inferred: string | null = null;
-  const scheme = /^([a-z][a-z0-9+.-]*):(.*)$/i.exec(value);
-  if (scheme) {
-    const name = scheme[1].toLowerCase();
-    value = scheme[2];
-    const map: Record<string, string> = {
-      bitcoin: "btc",
-      ethereum: "eth",
-      ripple: "xrp",
-      solana: "sol",
-      stellar: "xlm",
-      "web+stellar": "xlm",
-      ton: "ton",
-      tron: "trx",
-      litecoin: "ltc",
-      dogecoin: "doge",
-      cardano: "ada",
-      cosmos: "atom",
-    };
-    inferred = map[name] ?? null;
-    if (name === "web+stellar" && value.startsWith("pay")) {
-      value = value.replace(/^pay\??/, "");
-    }
-  }
-  const [path, queryString] = value.split("?");
-  if (queryString) {
-    const params = new URLSearchParams(queryString);
-    memoValue = params.get("dt") ?? params.get("tag") ?? params.get("memo") ?? params.get("message") ?? "";
-    const destination = params.get("destination");
-    if (destination) value = destination;
-    else value = path || value;
-  } else {
-    value = path;
-  }
-  return { address: decodeURIComponent(value).trim(), memo: memoValue, chainId: inferred };
-}
-
 async function onFile(event: Event): Promise<void> {
   const file = (event.target as HTMLInputElement).files?.[0];
   if (!file) return;
+  if (file.size > 10 * 1024 * 1024) {
+    scanError.value = "That image is larger than 10 MB. Choose a smaller screenshot.";
+    if (fileInput.value) fileInput.value.value = "";
+    return;
+  }
   scanning.value = true;
   scanError.value = null;
+  scanNote.value = null;
+  let bitmap: ImageBitmap | null = null;
   try {
-    const bitmap = await createImageBitmap(file);
+    const { default: jsQR } = await import("jsqr");
+    bitmap = await createImageBitmap(file);
     const canvas = document.createElement("canvas");
     const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -186,15 +159,21 @@ async function onFile(event: Event): Promise<void> {
       scanError.value = "The QR code did not contain an address.";
       return;
     }
+    // Replace address, memo, and inferred chain consistently — a scanned
+    // payload without a memo clears any previously entered memo.
     address.value = parsed.address;
-    if (parsed.memo) memo.value = parsed.memo;
+    memo.value = parsed.memo;
     if (parsed.chainId && props.chains.some((item) => item.id === parsed.chainId)) {
       chainId.value = parsed.chainId;
+    }
+    if (parsed.memoMissing && chain.value?.memoLabel) {
+      scanNote.value = `This QR code contains only an address. If the receiving service requires a ${memoLabelFor(chain.value).toLowerCase()}, enter it manually.`;
     }
     touched.value = true;
   } catch {
     scanError.value = "That image could not be read.";
   } finally {
+    bitmap?.close();
     scanning.value = false;
     if (fileInput.value) fileInput.value.value = "";
   }
@@ -208,14 +187,18 @@ async function onFile(event: Event): Promise<void> {
     @mousedown.self="close"
   >
     <section
+      ref="dialogRoot"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="address-dialog-title"
       class="flex max-h-[90%] w-[min(570px,100%)] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
     >
       <div class="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
         <div>
-          <p class="text-[0.6rem] font-medium uppercase tracking-[0.15em] text-faint">
+          <p class="text-[0.68rem] font-medium uppercase tracking-[0.15em] text-faint">
             {{ editing ? "Edit address" : "New address" }}
           </p>
-          <h2 class="display-title mt-0.5 text-[1.25rem] font-semibold tracking-[-0.015em] text-ink">
+          <h2 id="address-dialog-title" class="display-title mt-0.5 text-[1.25rem] font-semibold tracking-[-0.015em] text-ink">
             {{ editing ? editing.label : "Save a receive address" }}
           </h2>
         </div>
@@ -256,6 +239,7 @@ async function onFile(event: Event): Promise<void> {
           <div class="relative">
             <input
               id="address-value"
+              data-autofocus
               ref="addressInput"
               v-model="address"
               spellcheck="false"
@@ -336,7 +320,7 @@ async function onFile(event: Event): Promise<void> {
               v-for="tag in suggestions"
               :key="tag"
               type="button"
-              class="rounded-full border border-line px-1.5 py-0.5 text-[0.6rem] text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
+              class="rounded-full border border-line px-1.5 py-0.5 text-[0.68rem] text-muted transition-colors duration-100 hover:bg-fill hover:text-ink"
               @click="addTag(tag)"
             >
               {{ tag }}
@@ -369,7 +353,13 @@ async function onFile(event: Event): Promise<void> {
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0">
             <p class="text-[0.66rem] text-faint">Scan a QR code from an image or screenshot.</p>
-            <p v-if="scanError" class="text-[0.66rem] text-danger">{{ scanError }}</p>
+            <p v-if="scanError" role="alert" class="text-[0.66rem] text-danger">{{ scanError }}</p>
+            <p
+              v-else-if="scanNote"
+              class="mt-1 rounded-lg border border-accent-line bg-accent-soft px-2 py-1 text-[0.66rem] leading-4 text-ink"
+            >
+              {{ scanNote }}
+            </p>
           </div>
           <button
             type="button"

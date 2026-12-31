@@ -34,8 +34,8 @@
     --panel: #fdfbf7;
     --inspector: #f8f3ea;
     --ink: #1c1a16;
-    --muted: #6f6a60;
-    --faint: #6b6458;
+    --muted: #605a4f;
+    --faint: #59534a;
     --line: #e2dbce;
     --fill: #ece6db;
     --hover: #f1ebdf;
@@ -67,8 +67,8 @@
     --panel: #fbfcfe;
     --inspector: #f3f6fa;
     --ink: #17202c;
-    --muted: #5d6b7c;
-    --faint: #5f6c7c;
+    --muted: #4f5f73;
+    --faint: #4d5c6e;
     --line: #dbe2ea;
     --fill: #e7edf4;
     --hover: #eaf0f6;
@@ -84,8 +84,8 @@
     --panel: #fbfcf7;
     --inspector: #f4f6ee;
     --ink: #1d2419;
-    --muted: #657060;
-    --faint: #667061;
+    --muted: #55624f;
+    --faint: #53604d;
     --line: #dce2d3;
     --fill: #e7ebdf;
     --hover: #ebeee4;
@@ -101,8 +101,8 @@
     --panel: #fffbfa;
     --inspector: #faf1ef;
     --ink: #251d1b;
-    --muted: #756663;
-    --faint: #786663;
+    --muted: #655552;
+    --faint: #635452;
     --line: #e8d9d6;
     --fill: #eee0dd;
     --hover: #f2e5e2;
@@ -218,8 +218,19 @@
   }
 
   *:focus-visible {
-    outline: 1px solid var(--accent);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
   }
 
   ::-webkit-scrollbar {
@@ -295,7 +306,7 @@
     border: 1px solid transparent;
     background: color-mix(in oklab, var(--fill) 80%, var(--panel));
     padding: 0 0.5rem;
-    font-size: 0.62rem;
+    font-size: 0.68rem;
     color: var(--muted);
     white-space: nowrap;
   }

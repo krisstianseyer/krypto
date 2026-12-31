@@ -20,6 +20,8 @@ import {
   type ThemeMode,
 } from "../lib/api";
 import type { UpdateStatus } from "../lib/updater";
+import { computed, ref } from "vue";
+import { useFocusTrap } from "../lib/focus";
 import Icon from "./Icon.vue";
 import IntervalInput from "./IntervalInput.vue";
 import Toggle from "./Toggle.vue";
@@ -83,13 +85,22 @@ function onSidebarWidth(event: Event): void {
 function busy(): boolean {
   return props.updateStatus === "checking" || props.updateStatus === "downloading";
 }
+
+const panelRoot = ref<HTMLElement | null>(null);
+useFocusTrap(panelRoot, computed(() => true));
 </script>
 
 <template>
-  <section class="flex min-h-0 flex-1 flex-col">
+  <section
+    ref="panelRoot"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Settings"
+    class="flex min-h-0 flex-1 flex-col"
+  >
     <div class="flex items-start justify-between gap-3">
       <div>
-        <p class="text-[0.54rem] font-bold uppercase tracking-[0.16em] text-faint">Preferences</p>
+        <p class="text-[0.66rem] font-bold uppercase tracking-[0.16em] text-faint">Preferences</p>
         <h2 class="display-title mt-0.5 text-[1.45rem] font-semibold tracking-[-0.02em] text-ink">
           Settings
         </h2>
@@ -130,7 +141,7 @@ function busy(): boolean {
         <div class="mt-2.5 border-t border-line pt-2.5">
           <div class="flex items-center justify-between gap-3">
             <span class="text-[0.8rem] text-ink">Theme</span>
-            <span class="text-[0.62rem] text-faint">Light and dark variants</span>
+            <span class="text-[0.68rem] text-faint">Light and dark variants</span>
           </div>
           <div class="mt-2 grid grid-cols-2 gap-1.5">
             <button
@@ -345,7 +356,7 @@ function busy(): boolean {
             Import
           </button>
         </div>
-        <p v-if="notice" class="mt-1.5 text-[0.66rem] leading-4 text-muted">{{ notice }}</p>
+        <p v-if="notice" role="status" aria-live="polite" class="mt-1.5 text-[0.66rem] leading-4 text-muted">{{ notice }}</p>
         <p v-if="settings.customChains.length > 0" class="mt-1 text-[0.64rem] text-faint">
           {{ settings.customChains.length }}
           {{ plural(settings.customChains.length, "custom chain", "custom chains") }} defined.

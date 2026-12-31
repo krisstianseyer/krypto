@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { bech32 } from "@scure/base";
 import { CHAINS } from "./chains";
 import { validateAddress, validateMemo, truncateMiddle } from "./validate";
 
@@ -73,6 +74,60 @@ describe("address validation", () => {
   });
 });
 
+describe("CashAddr and Kaspa checksums", () => {
+  it("verifies the CashAddr specification example and rejects a broken checksum", () => {
+    expect(
+      validateAddress(chain("bch"), "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a").ok,
+    ).toBe(true);
+    expect(
+      validateAddress(chain("bch"), "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6b").ok,
+    ).toBe(false);
+    expect(
+      validateAddress(chain("bch"), "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a").verified,
+    ).toBe(true);
+    // Mixed-case CashAddr is invalid.
+    expect(
+      validateAddress(chain("bch"), "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6A").ok,
+    ).toBe(false);
+  });
+
+  it("verifies official Kaspa test vectors and rejects broken checksums", () => {
+    // Vectors from the kaspa-addresses crate test suite.
+    expect(
+      validateAddress(chain("kas"), "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e").ok,
+    ).toBe(true);
+    expect(
+      validateAddress(
+        chain("kas"),
+        "kaspa:qp0l70zd5x85ttwd6jv7g3s3a8llzj96d8dncn4zmhv4tlzx5k2jyqh70xmfj",
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateAddress(chain("kas"), "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4l").ok,
+    ).toBe(false);
+    expect(validateAddress(chain("kas"), "kaspa:short").ok).toBe(false);
+  });
+});
+
+describe("Bitcoin network separation", () => {
+  const mainnet = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+  const testnet = bech32.encode("tb", bech32.decode(mainnet).words);
+
+  it("keeps testnet addresses off the mainnet chain and vice versa", () => {
+    expect(validateAddress(chain("btc"), mainnet).ok).toBe(true);
+    expect(validateAddress(chain("btc"), testnet).ok).toBe(false);
+    expect(validateAddress(chain("btc-testnet"), testnet).ok).toBe(true);
+    expect(validateAddress(chain("btc-testnet"), mainnet).ok).toBe(false);
+    expect(validateAddress(chain("btc-regtest"), mainnet).ok).toBe(false);
+  });
+
+  it("rejects mixed-case bech32 but accepts uniform uppercase", () => {
+    expect(validateAddress(chain("btc"), mainnet.toUpperCase()).ok).toBe(true);
+    const mixed = `${mainnet.slice(0, -1)}Q`;
+    expect(validateAddress(chain("btc"), mixed).ok).toBe(false);
+  });
+});
+
 describe("memo validation", () => {
   it("requires numeric XRP destination tags", () => {
     expect(validateMemo(chain("xrp"), "123456").ok).toBe(true);
@@ -83,6 +138,18 @@ describe("memo validation", () => {
   it("allows text memos for Stellar and Hedera", () => {
     expect(validateMemo(chain("xlm"), "invoice 88").ok).toBe(true);
     expect(validateMemo(chain("hbar"), "deposit").ok).toBe(true);
+  });
+
+  it("enforces Stellar's 28-byte memo limit counting UTF-8 bytes", () => {
+    expect(validateMemo(chain("xlm"), "a".repeat(28)).ok).toBe(true);
+    expect(validateMemo(chain("xlm"), "a".repeat(29)).ok).toBe(false);
+    expect(validateMemo(chain("xlm"), "é".repeat(15)).ok).toBe(false); // 30 bytes
+    expect(validateMemo(chain("xlm"), "é".repeat(14)).ok).toBe(true); // 28 bytes
+  });
+
+  it("preserves punctuation in memos instead of rejecting it", () => {
+    expect(validateMemo(chain("xlm"), "inv {42}; café").ok).toBe(true);
+    expect(validateMemo(chain("hbar"), "invoice {42}; café — 日本語 €").ok).toBe(true);
   });
 });
 

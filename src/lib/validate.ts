@@ -17,9 +17,11 @@ import { memoIsNumeric, type AddressFormat, type ChainDef } from "./chains";
 export interface ValidationResult {
   ok: boolean;
   message?: string;
+  /** True when a checksum was verified; false for basic structural checks (custom chains). */
+  verified?: boolean;
 }
 
-const ok = (): ValidationResult => ({ ok: true });
+const ok = (verified = false): ValidationResult => ({ ok: true, verified });
 const bad = (message: string): ValidationResult => ({ ok: false, message });
 
 const sha256d = (data: Uint8Array): Uint8Array => sha256(sha256(data));
@@ -79,7 +81,12 @@ function evmBody(address: string): ValidationResult {
   return ok();
 }
 
+function isMixedCase(value: string): boolean {
+  return value !== value.toLowerCase() && value !== value.toUpperCase();
+}
+
 function segwit(address: string, prefixes: string[]): ValidationResult {
+  if (isMixedCase(address)) return bad("Bech32 addresses must be all lowercase or all uppercase.");
   const lower = address.toLowerCase();
   const prefix = lower.split("1")[0];
   if (!prefixes.includes(prefix)) return bad("Unknown SegWit address prefix.");
@@ -105,7 +112,94 @@ function segwit(address: string, prefixes: string[]): ValidationResult {
   }
   if (version === 0 && variant !== "bech32") return bad("SegWit v0 must use bech32, not bech32m.");
   if (version > 0 && variant !== "bech32m") return bad("SegWit v1+ must use bech32m.");
-  return ok();
+  return ok(true);
+}
+
+const CASHADDR_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const CASHADDR_GEN: bigint[] = [
+  0x98f2bc8e61n,
+  0x79b76d99e2n,
+  0xf33e5fb3c4n,
+  0xae2eabe2a8n,
+  0x1e4f43e470n,
+];
+
+/** 40-bit CashAddr-family polymod (also used by Kaspa). Returns c ^ 1. */
+function polymod40(data: number[]): bigint {
+  let c = 1n;
+  for (const value of data) {
+    const c0 = c >> 35n;
+    c = ((c & 0x07ffffffffn) << 5n) ^ BigInt(value);
+    for (let i = 0; i < 5; i += 1) {
+      if (((c0 >> BigInt(i)) & 1n) === 1n) c ^= CASHADDR_GEN[i];
+    }
+  }
+  return c ^ 1n;
+}
+
+function cashExpand(hrp: string): number[] {
+  const out: number[] = [];
+  for (const char of hrp) out.push(char.charCodeAt(0) & 31);
+  out.push(0);
+  return out;
+}
+
+function convertBits(data: number[], from: number, to: number, pad: boolean): number[] | null {
+  let acc = 0;
+  let bits = 0;
+  const out: number[] = [];
+  const maxv = (1 << to) - 1;
+  for (const value of data) {
+    acc = (acc << from) | value;
+    bits += from;
+    while (bits >= to) {
+      bits -= to;
+      out.push((acc >> bits) & maxv);
+    }
+  }
+  if (pad) {
+    if (bits > 0) out.push((acc << (to - bits)) & maxv);
+  } else if (bits >= from || ((acc << (to - bits)) & maxv) !== 0) {
+    return null;
+  }
+  return out;
+}
+
+/** Bitcoin Cash CashAddr checksum validation (40-bit polymod, 8-char checksum). */
+function cashAddrOk(address: string): boolean {
+  const lower = address.toLowerCase();
+  const plain = lower.startsWith("bitcoincash:") ? lower.slice("bitcoincash:".length) : lower;
+  if (plain.length < 10 || [...plain].some((char) => !CASHADDR_CHARSET.includes(char))) return false;
+  const values = [...plain].map((char) => CASHADDR_CHARSET.indexOf(char));
+  if (polymod40([...cashExpand("bitcoincash"), ...values]) !== 0n) return false;
+  const payload = convertBits(values.slice(0, -8), 5, 8, false);
+  if (!payload || payload.length < 9) return false;
+  const version = payload[0];
+  if (version & 0x80) return false; // reserved bit must be zero
+  const hashLength = 20 + 4 * ((version >> 2) & 0x07);
+  return payload.length === 1 + hashLength;
+}
+
+/**
+ * Kaspa address checksum validation (same 40-bit CashAddr polymod over the
+ * "kaspa" prefix, 8-char checksum). Payload is version byte + key/script:
+ * version 0 (PubKey, 32 bytes) or 8 (ScriptHash, 32 bytes) → 33 bytes total;
+ * version 1 (PubKeyECDSA, 33 bytes) → 34 bytes total.
+ */
+function kaspaOk(address: string): boolean {
+  const lower = address.toLowerCase();
+  if (!lower.startsWith("kaspa:")) return false;
+  const plain = lower.slice("kaspa:".length);
+  if ((plain.length !== 61 && plain.length !== 63) || [...plain].some((char) => !CASHADDR_CHARSET.includes(char))) {
+    return false;
+  }
+  const values = [...plain].map((char) => CASHADDR_CHARSET.indexOf(char));
+  if (polymod40([...cashExpand("kaspa"), ...values]) !== 0n) return false;
+  const payload = convertBits(values.slice(0, -8), 5, 8, false);
+  if (!payload) return false;
+  if (payload.length === 33) return payload[0] === 0x00 || payload[0] === 0x08;
+  if (payload.length === 34) return payload[0] === 0x01;
+  return false;
 }
 
 function base58CheckVersion(address: string, versions: number[]): ValidationResult {
@@ -113,22 +207,49 @@ function base58CheckVersion(address: string, versions: number[]): ValidationResu
     const payload = base58check(sha256).decode(address);
     if (payload.length !== 21) return bad("Address payload length is invalid.");
     if (!versions.includes(payload[0])) return bad("Address version byte is not recognized.");
-    return ok();
+    return ok(true);
   } catch {
     return bad("Base58 checksum is invalid.");
   }
 }
 
 function bech32Address(address: string, prefix: string, expectedLengths: number[]): ValidationResult {
+  if (isMixedCase(address)) return bad("Bech32 addresses must be all lowercase or all uppercase.");
   try {
     const decoded = bech32.decode(address.toLowerCase(), 120);
     if (decoded.prefix !== prefix) return bad(`Address must start with ${prefix}1.`);
     const payload = bech32.fromWords(decoded.words);
     if (!expectedLengths.includes(payload.length)) return bad("Address payload length is invalid.");
-    return ok();
+    return ok(true);
   } catch {
     return bad("Bech32 checksum is invalid.");
   }
+}
+
+function btcNetworkOk(chainId: string, address: string): ValidationResult {
+  if (isMixedCase(address) && /^[A-Za-z]+1/.test(address)) {
+    return bad("Bech32 addresses must be all lowercase or all uppercase.");
+  }
+  const lower = address.toLowerCase();
+  const isSegwit = lower.includes("1") && /^[a-z]+1/.test(lower);
+  if (chainId === "btc-testnet") {
+    if (/^tb1/.test(lower)) return segwit(address, ["tb"]);
+    if (/^bc1|^bcrt1/.test(lower)) return bad("That is a mainnet/regtest address. Choose the matching Bitcoin network.");
+    return base58CheckVersion(address, [0x6f, 0xc4]);
+  }
+  if (chainId === "btc-regtest") {
+    if (/^bcrt1/.test(lower)) return segwit(address, ["bcrt"]);
+    if (/^bc1|^tb1/.test(lower)) return bad("That is a mainnet/testnet address. Choose the matching Bitcoin network.");
+    return base58CheckVersion(address, [0x6f, 0xc4]);
+  }
+  // Mainnet (default "btc" chain).
+  if (/^tb1|^bcrt1/.test(lower)) {
+    return bad("That is a testnet/regtest address. Choose Bitcoin Testnet or Regtest to save it.");
+  }
+  if (isSegwit) return segwit(address, ["bc"]);
+  const legacy = base58CheckVersion(address, [0x00, 0x05]);
+  if (!legacy.ok) return bad("Enter a mainnet Bitcoin address (starts with 1, 3, or bc1).");
+  return legacy;
 }
 
 export function validateAddress(chain: ChainDef | undefined, raw: string): ValidationResult {
@@ -147,10 +268,8 @@ export function validateAddress(chain: ChainDef | undefined, raw: string): Valid
           return bad("Enter 40 hex characters, optionally prefixed with 0x or xdc.");
         }
         return ok();
-      case "btc": {
-        if (/^(bc|tb|bcrt)1/i.test(address)) return segwit(address, ["bc", "tb", "bcrt"]);
-        return base58CheckVersion(address, [0x00, 0x05]);
-      }
+      case "btc":
+        return btcNetworkOk(chain?.id ?? "btc", address);
       case "ltc": {
         if (/^ltc1/i.test(address)) return segwit(address, ["ltc"]);
         return base58CheckVersion(address, [0x30, 0x32, 0x05]);
@@ -160,9 +279,13 @@ export function validateAddress(chain: ChainDef | undefined, raw: string): Valid
       case "bch": {
         const legacy = base58CheckVersion(address, [0x00, 0x05]);
         if (legacy.ok) return legacy;
-        const plain = address.replace(/^bitcoincash:/i, "");
-        if (/^[qp][a-z0-9]{41}$/i.test(plain)) return ok();
-        return bad("Enter a Bitcoin Cash legacy or CashAddr address.");
+        if (isMixedCase(address.replace(/^bitcoincash:/i, ""))) {
+          return bad("CashAddr addresses must be all lowercase or all uppercase.");
+        }
+        if (!/^(bitcoincash:)?[qp][a-z0-9]{41}$/i.test(address)) {
+          return bad("Enter a Bitcoin Cash legacy or CashAddr address.");
+        }
+        return cashAddrOk(address) ? ok(true) : bad("CashAddr checksum is invalid.");
       }
       case "xrp": {
         if (!/^r[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(address)) {
@@ -307,8 +430,10 @@ export function validateAddress(chain: ChainDef | undefined, raw: string): Valid
         return ok();
       }
       case "kaspa": {
-        const plain = address.replace(/^kaspa:/i, "");
-        return /^[a-z0-9]{40,90}$/i.test(plain) ? ok() : bad("Enter a Kaspa address (kaspa:…).");
+        if (isMixedCase(address.replace(/^kaspa:/i, ""))) {
+          return bad("Kaspa addresses must be all lowercase or all uppercase.");
+        }
+        return kaspaOk(address) ? ok(true) : bad("Enter a valid Kaspa address (kaspa:q… or kaspa:p…).");
       }
       case "basic":
       default: {
@@ -322,10 +447,30 @@ export function validateAddress(chain: ChainDef | undefined, raw: string): Valid
   }
 }
 
+/** Chain-specific memo limits in UTF-8 bytes (where the protocol defines one). */
+const MEMO_BYTE_LIMITS: Record<string, number> = {
+  xlm: 28,
+  hbar: 100,
+  atom: 256,
+  sol: 512,
+  "usdt-sol": 512,
+  "usdc-sol": 512,
+  render: 512,
+  xdc: 128,
+};
+
 export function validateMemo(chain: ChainDef | undefined, raw: string): ValidationResult {
   const value = raw.trim();
   if (!value) return ok();
-  if (value.length > 200) return bad("Memo is too long (200 characters maximum).");
+  if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(value)) {
+    return bad("Memo contains unsupported control characters.");
+  }
+  const byteLimit = chain ? MEMO_BYTE_LIMITS[chain.id] : undefined;
+  const byteLength = new TextEncoder().encode(value).length;
+  if (byteLimit && byteLength > byteLimit) {
+    return bad(`Memo is too long for this chain (${byteLimit} bytes maximum; ${byteLength} given).`);
+  }
+  if (!byteLimit && value.length > 200) return bad("Memo is too long (200 characters maximum).");
   if (memoIsNumeric(chain)) {
     if (!/^\d+$/.test(value)) return bad("This memo must be numeric.");
     if (Number(value) > 4294967295) return bad("Memo must fit in an unsigned 32-bit integer.");
@@ -336,6 +481,8 @@ export function validateMemo(chain: ChainDef | undefined, raw: string): Validati
 export function normalizeAddress(raw: string): string {
   return raw.trim();
 }
+
+export { identityKey } from "./chains";
 
 export function truncateMiddle(value: string, head = 12, tail = 10): string {
   if (value.length <= head + tail + 1) return value;

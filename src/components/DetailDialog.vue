@@ -2,6 +2,8 @@
 import { computed, ref, watch } from "vue";
 import { fullDate, relativeTime, type Address } from "../lib/api";
 import { chainLabel, memoLabelFor, type ChainDef } from "../lib/chains";
+import { paymentUri, qrContentsNote } from "../lib/qr";
+import { useFocusTrap } from "../lib/focus";
 import ChainBadge from "./ChainBadge.vue";
 import Icon from "./Icon.vue";
 import QrCode from "./QrCode.vue";
@@ -22,6 +24,18 @@ const emit = defineEmits<{
 }>();
 
 const confirming = ref(false);
+const dialogRoot = ref<HTMLElement | null>(null);
+useFocusTrap(dialogRoot, computed(() => props.address !== null));
+
+const qrValue = computed(() =>
+  props.address ? paymentUri(props.chain, props.address.address, props.address.memo) ?? props.address.address : "",
+);
+const qrNote = computed(() => (props.address ? qrContentsNote(props.chain, props.address.memo) : ""));
+const qrLabel = computed(() =>
+  props.address
+    ? `QR code to receive ${props.chain?.symbol ?? props.address.symbol}: ${qrNote.value}`
+    : "QR code",
+);
 
 watch(
   () => props.address?.id,
@@ -49,13 +63,17 @@ function remove(): void {
     @mousedown.self="emit('close')"
   >
     <section
+      ref="dialogRoot"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="detail-dialog-title"
       class="flex max-h-[90%] w-[min(660px,100%)] flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
     >
       <div class="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
         <div class="flex min-w-0 items-center gap-3">
           <ChainBadge :chain="chain" :size="38" />
           <div class="min-w-0">
-            <p class="truncate text-[0.53rem] font-semibold uppercase tracking-[0.14em] text-accent">
+            <p class="truncate text-[0.64rem] font-semibold uppercase tracking-[0.14em] text-accent">
               {{
                 chain
                   ? `${chain.symbol} · ${chain.network}`
@@ -64,6 +82,7 @@ function remove(): void {
             </p>
             <div class="flex items-center gap-1.5">
               <h2
+                id="detail-dialog-title"
                 class="display-title truncate text-[1.25rem] font-semibold tracking-[-0.015em] text-ink"
               >
                 {{ address.label }}
@@ -98,7 +117,7 @@ function remove(): void {
           <div class="min-w-0 flex-1 space-y-3">
             <div class="rounded-xl border border-line px-3.5 py-2.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[0.58rem] font-medium uppercase tracking-[0.11em] text-faint"
+                <span class="text-[0.68rem] font-medium uppercase tracking-[0.11em] text-faint"
                   >Address</span
                 >
                 <button
@@ -122,7 +141,7 @@ function remove(): void {
 
             <div v-if="address.memo" class="rounded-xl border border-line px-3.5 py-2.5">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[0.58rem] font-medium uppercase tracking-[0.11em] text-faint">
+                <span class="text-[0.68rem] font-medium uppercase tracking-[0.11em] text-faint">
                   {{ memoLabel }}
                 </span>
                 <button
@@ -147,7 +166,7 @@ function remove(): void {
             </div>
 
             <div v-if="address.notes" class="rounded-xl border border-line px-3.5 py-2.5">
-              <span class="text-[0.58rem] font-medium uppercase tracking-[0.11em] text-faint"
+              <span class="text-[0.68rem] font-medium uppercase tracking-[0.11em] text-faint"
                 >Notes</span
               >
               <p class="selectable mt-1 whitespace-pre-wrap text-[0.74rem] leading-5 text-muted">
@@ -176,9 +195,16 @@ function remove(): void {
           </div>
 
           <div class="flex w-[216px] shrink-0 flex-col items-center gap-2">
-            <QrCode :value="address.address" :size="188" />
-            <p class="text-center text-[0.6rem] leading-4 text-faint">
-              Scan to fill this address{{ address.memo ? " · memo shown separately" : "" }}
+            <QrCode :value="qrValue" :size="188" :label="qrLabel" />
+            <p
+              class="rounded-lg px-2 py-1 text-center text-[0.66rem] font-medium leading-4"
+              :class="
+                address.memo && qrNote.includes('separately')
+                  ? 'border border-danger/30 bg-danger/5 text-danger'
+                  : 'text-faint'
+              "
+            >
+              {{ qrNote }}
             </p>
           </div>
         </div>

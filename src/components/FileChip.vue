@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Icon from "./Icon.vue";
 import type { DbInfo } from "../lib/api";
 
@@ -24,6 +24,35 @@ const directory = computed(() => {
   return index > 0 ? path.slice(0, index) : path;
 });
 const recent = computed(() => props.info?.recent.slice(0, 5) ?? []);
+
+const menuRoot = ref<HTMLElement | null>(null);
+
+watch(menuOpen, async (open) => {
+  if (!open) return;
+  await nextTick();
+  menuRoot.value?.querySelector<HTMLElement>("[role='menuitem']:not([disabled])")?.focus();
+});
+
+function onMenuKeydown(event: KeyboardEvent): void {
+  const items = Array.from(
+    menuRoot.value?.querySelectorAll<HTMLElement>("[role='menuitem']:not([disabled])") ?? [],
+  );
+  if (items.length === 0) return;
+  const current = items.indexOf(document.activeElement as HTMLElement);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    items[(current + 1) % items.length]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(current - 1 + items.length) % items.length]?.focus();
+  } else if (event.key === "Home") {
+    event.preventDefault();
+    items[0]?.focus();
+  } else if (event.key === "End") {
+    event.preventDefault();
+    items[items.length - 1]?.focus();
+  }
+}
 
 function toggle(): void {
   if (props.busy) return;
@@ -94,17 +123,19 @@ onBeforeUnmount(() => {
         :class="missing ? '' : 'text-faint'"
       />
       <span class="truncate">{{ name }}</span>
-      <span v-if="missing" class="shrink-0 text-[0.58rem]">not found</span>
+      <span v-if="missing" class="shrink-0 text-[0.68rem]">not found</span>
       <Icon name="chevron-down" class="h-2.5 w-2.5 shrink-0 opacity-70" />
     </button>
 
     <div
       v-if="menuOpen"
+      ref="menuRoot"
       role="menu"
       aria-label="Storage file"
+      @keydown="onMenuKeydown"
       class="absolute left-0 top-[calc(100%+4px)] z-50 w-[17.5rem] overflow-hidden rounded-xl border border-line bg-shell p-1 shadow-[0_12px_32px_rgba(0,0,0,0.28)]"
     >
-      <p class="truncate px-2 pb-1 pt-1 text-[0.58rem] tracking-[0.03em] text-faint" :title="info?.path">
+      <p class="truncate px-2 pb-1 pt-1 text-[0.68rem] tracking-[0.03em] text-faint" :title="info?.path">
         {{ directory || "No file selected" }}
       </p>
       <button
@@ -145,7 +176,7 @@ onBeforeUnmount(() => {
       </button>
 
       <div v-if="recent.length > 0" class="mt-1 border-t border-line pt-1">
-        <p class="px-2 pb-0.5 text-[0.58rem] uppercase tracking-[0.06em] text-faint">Recent</p>
+        <p class="px-2 pb-0.5 text-[0.68rem] uppercase tracking-[0.06em] text-faint">Recent</p>
         <button
           v-for="file in recent"
           :key="file.path"
@@ -163,9 +194,9 @@ onBeforeUnmount(() => {
         >
           <span class="min-w-0 flex-1">
             <span class="block truncate text-[0.68rem] text-ink/85">{{ file.name }}</span>
-            <span class="block truncate text-[0.54rem] text-faint">{{ parentOf(file.path) }}</span>
+            <span class="block truncate text-[0.66rem] text-faint">{{ parentOf(file.path) }}</span>
           </span>
-          <span class="shrink-0 text-[0.56rem] text-faint">{{ file.exists ? "" : "missing" }}</span>
+          <span class="shrink-0 text-[0.66rem] text-faint">{{ file.exists ? "" : "missing" }}</span>
         </button>
       </div>
     </div>

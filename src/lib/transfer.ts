@@ -1,6 +1,16 @@
 import type { Address, AddressInput } from "./api";
 import { parseCsv, splitTags, toCsv } from "./csv";
-import { chainById, makeCustomChain, slugId, type CustomChain } from "./chains";
+import {
+  chainById,
+  identityKey,
+  makeCustomChain,
+  slugId,
+  type CustomChain,
+} from "./chains";
+import { validateAddress, validateMemo } from "./validate";
+
+export const MAX_BACKUP_ENTRIES = 10_000;
+export const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 
 export interface BackupFile {
   app: "Krypto";
@@ -40,6 +50,84 @@ export interface ParsedBackup {
   entries: AddressInput[];
   customChains: CustomChain[];
   skipped: number;
+  /** Human-readable reasons for skipped entries (capped). */
+  problems: string[];
+  /**
+   * "restore" = a full Krypto JSON backup: restore ids, timestamps, usage
+   * counts losslessly. "import" = foreign JSON/CSV: import as new addresses.
+   */
+  mode: "import" | "restore";
+  fullAddresses: Address[];
+}
+
+export interface ClassifiedEntry extends AddressInput {
+  reason?: string;
+}
+
+export interface EntryClassification {
+  valid: AddressInput[];
+  duplicates: number;
+  invalid: { label: string; address: string; reason: string }[];
+}
+
+/** Preview classification: valid vs duplicate (by chain identity) vs invalid. */
+export function classifyEntries(
+  entries: AddressInput[],
+  existing: Address[],
+  customChains: CustomChain[] = [],
+): EntryClassification {
+  const seen = new Set(existing.map((entry) => identityKey(entry.chainId, entry.address, entry.memo)));
+  const valid: AddressInput[] = [];
+  const invalid: EntryClassification["invalid"] = [];
+  let duplicates = 0;
+  for (const entry of entries) {
+    const chain = chainById(entry.chainId, customChains);
+    const addressCheck = validateAddress(chain, entry.address);
+    if (!addressCheck.ok) {
+      invalid.push({ label: entry.label, address: entry.address, reason: addressCheck.message ?? "Invalid address." });
+      continue;
+    }
+    const memoCheck = validateMemo(chain, entry.memo);
+    if (!memoCheck.ok) {
+      invalid.push({ label: entry.label, address: entry.address, reason: memoCheck.message ?? "Invalid memo." });
+      continue;
+    }
+    const key = identityKey(entry.chainId, entry.address, entry.memo);
+    if (seen.has(key)) {
+      duplicates += 1;
+      continue;
+    }
+    seen.add(key);
+    valid.push(entry);
+  }
+  return { valid, duplicates, invalid };
+}
+
+function parseFullAddress(raw: Record<string, unknown>, custom: CustomChain[]): Address | null {
+  const input = makeInput(raw, custom);
+  if (!input) return null;
+  const id = text(raw.id);
+  const createdAt = text(raw.createdAt ?? raw.created_at);
+  const updatedAt = text(raw.updatedAt ?? raw.updated_at);
+  const lastUsed = text(raw.lastUsedAt ?? raw.last_used_at);
+  const useCount = Number(raw.useCount ?? raw.use_count ?? 0);
+  return {
+    id: id || crypto.randomUUID(),
+    label: input.label,
+    address: input.address,
+    chainId: input.chainId,
+    chainName: input.chainName,
+    symbol: input.symbol,
+    network: input.network,
+    memo: input.memo,
+    notes: input.notes,
+    tags: input.tags,
+    favorite: input.favorite,
+    createdAt: createdAt && !Number.isNaN(Date.parse(createdAt)) ? createdAt : new Date().toISOString(),
+    updatedAt: updatedAt && !Number.isNaN(Date.parse(updatedAt)) ? updatedAt : createdAt || new Date().toISOString(),
+    lastUsedAt: lastUsed && !Number.isNaN(Date.parse(lastUsed)) ? lastUsed : null,
+    useCount: Number.isFinite(useCount) && useCount > 0 ? Math.floor(useCount) : 0,
+  };
 }
 
 function makeInput(
@@ -106,9 +194,40 @@ function customFromEntry(entry: AddressInput, existing: CustomChain[]): CustomCh
   };
 }
 
+const MAX_PROBLEMS = 50;
+
 export function parseBackup(textValue: string): ParsedBackup {
   const trimmed = textValue.trim();
-  if (!trimmed) return { entries: [], customChains: [], skipped: 0 };
+  const empty: ParsedBackup = {
+    entries: [],
+    customChains: [],
+    skipped: 0,
+    problems: [],
+    mode: "import",
+    fullAddresses: [],
+  };
+  if (!trimmed) return empty;
+  if (new TextEncoder().encode(trimmed).length > MAX_BACKUP_BYTES) {
+    throw new Error("That backup file is larger than 10 MB.");
+  }
+
+  const finish = (
+    entries: AddressInput[],
+    custom: CustomChain[],
+    skipped: number,
+    problems: string[],
+    mode: "import" | "restore",
+    fullAddresses: Address[],
+  ): ParsedBackup => ({ entries, customChains: custom, skipped, problems, mode, fullAddresses });
+
+  const checked = (entry: AddressInput, custom: CustomChain[]): string | null => {
+    const chain = chainById(entry.chainId, custom);
+    const addressCheck = validateAddress(chain, entry.address);
+    if (!addressCheck.ok) return addressCheck.message ?? "Invalid address.";
+    const memoCheck = validateMemo(chain, entry.memo);
+    if (!memoCheck.ok) return memoCheck.message ?? "Invalid memo.";
+    return null;
+  };
 
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     let parsed: unknown;
@@ -121,12 +240,22 @@ export function parseBackup(textValue: string): ParsedBackup {
       parsed && !Array.isArray(parsed) && typeof parsed === "object"
         ? (parsed as Record<string, unknown>)
         : null;
+    if (object && object.app !== undefined && object.app !== "Krypto") {
+      throw new Error("That JSON file is not a Krypto backup.");
+    }
+    const schema = object?.schema;
+    if (typeof schema === "number" && schema > 1) {
+      throw new Error(`Unsupported backup schema ${schema}. Update Krypto and try again.`);
+    }
     const rawAddresses = Array.isArray(parsed)
       ? parsed
       : Array.isArray(object?.addresses)
         ? (object?.addresses as unknown[])
         : null;
     if (!rawAddresses) throw new Error("No addresses were found in that JSON file.");
+    if (rawAddresses.length > MAX_BACKUP_ENTRIES) {
+      throw new Error(`That backup has more than ${MAX_BACKUP_ENTRIES.toLocaleString()} entries.`);
+    }
 
     const custom: CustomChain[] = [];
     const rawCustom = object?.customChains;
@@ -136,8 +265,13 @@ export function parseBackup(textValue: string): ParsedBackup {
         const record = item as Record<string, unknown>;
         const name = text(record.name);
         if (!name) continue;
+        const id =
+          text(record.id) ||
+          makeCustomChain(name, text(record.symbol), text(record.network), "Memo / Tag", custom).id;
+        if (chainById(id) && !id.startsWith("custom-")) continue; // never shadow a built-in chain
+        if (custom.some((chain) => chain.id === id)) continue;
         custom.push({
-          id: text(record.id) || makeCustomChain(name, text(record.symbol), text(record.network), "Memo / Tag", custom).id,
+          id,
           name,
           symbol: text(record.symbol) || name.slice(0, 4).toUpperCase(),
           network: text(record.network) || name,
@@ -147,29 +281,49 @@ export function parseBackup(textValue: string): ParsedBackup {
       }
     }
 
+    const isRestore = object?.app === "Krypto";
     const entries: AddressInput[] = [];
+    const fullAddresses: Address[] = [];
+    const problems: string[] = [];
     let skipped = 0;
     for (const item of rawAddresses) {
       if (!item || typeof item !== "object") {
         skipped += 1;
         continue;
       }
-      const entry = makeInput(item as Record<string, unknown>, custom);
+      const record = item as Record<string, unknown>;
+      const entry = makeInput(record, custom);
       if (!entry) {
         skipped += 1;
         continue;
       }
+      const problem = checked(entry, custom);
+      if (problem) {
+        skipped += 1;
+        if (problems.length < MAX_PROBLEMS) problems.push(`“${entry.label}”: ${problem}`);
+        continue;
+      }
       const customChain = customFromEntry(entry, custom);
       if (customChain) custom.push(customChain);
-      entries.push(entry);
+      if (isRestore) {
+        const full = parseFullAddress(record, custom);
+        if (full) fullAddresses.push(full);
+        else skipped += 1;
+      } else {
+        entries.push(entry);
+      }
     }
-    return { entries, customChains: custom, skipped };
+    return finish(entries, custom, skipped, problems, isRestore ? "restore" : "import", fullAddresses);
   }
 
   const records = parseCsv(textValue);
   if (records.length === 0) throw new Error("No rows were found in that CSV file.");
+  if (records.length > MAX_BACKUP_ENTRIES) {
+    throw new Error(`That backup has more than ${MAX_BACKUP_ENTRIES.toLocaleString()} rows.`);
+  }
   const custom: CustomChain[] = [];
   const entries: AddressInput[] = [];
+  const problems: string[] = [];
   let skipped = 0;
   for (const record of records) {
     const entry = makeInput(record, custom);
@@ -177,11 +331,17 @@ export function parseBackup(textValue: string): ParsedBackup {
       skipped += 1;
       continue;
     }
+    const problem = checked(entry, custom);
+    if (problem) {
+      skipped += 1;
+      if (problems.length < MAX_PROBLEMS) problems.push(`“${entry.label}”: ${problem}`);
+      continue;
+    }
     const customChain = customFromEntry(entry, custom);
     if (customChain) custom.push(customChain);
     entries.push(entry);
   }
-  return { entries, customChains: custom, skipped };
+  return finish(entries, custom, skipped, problems, "import", []);
 }
 
 export function exportCsv(addresses: Address[]): string {

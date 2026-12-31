@@ -58,6 +58,32 @@ npm run tauri build
 - `state.json` (settings, window state, current file, recent files) stays in
   `%APPDATA%\com.krisstian.krypto`.
 - Move or back up the `.krypto` file directly; no export step is required.
+- Schema v2 stores a chain-aware identity key per address (case folded only where the chain
+  allows it; destination tags/memos included where they route deposits, e.g. XRP, XLM, Atom).
+  Legacy conflicts are kept, never silently deleted; the unique index is created only when the
+  migrated data has none. Externally opened databases are treated as untrusted (expected schema
+  verified; unexpected triggers/views rejected; `trusted_schema` off).
+- Save As builds and verifies the replacement beside the destination and only swaps it in after
+  a verified backup of any existing destination exists — a failed Save As leaves both files intact.
+
+## Security notes
+
+- File access is backend-authorized: native open/save dialogs run in the Rust backend and hand the
+  frontend a single-purpose, single-use grant for the picked path and operation. The webview cannot
+  read or write arbitrary filesystem paths. Recent-file opens are checked against the
+  backend-owned recent list.
+- Imported addresses are validated in both the UI and the Rust backend (checksums where the format
+  supports them; custom chains get structural checks). Imports preview valid/duplicate/invalid
+  counts, run in one transaction, and never leave partial changes on failure.
+- JSON backup is the lossless format: a full Krypto backup restores ids, timestamps, and usage
+  counts. CSV export is spreadsheet-safe (formula-injection neutralized for Excel/LibreOffice) and
+  is intended for viewing, not archival.
+- Bitcoin mainnet, testnet, and regtest are separate chains ("Bitcoin", "Bitcoin Testnet",
+  "Bitcoin Regtest") so networks can never be confused.
+- Encryption at rest: not currently enabled. The `.krypto` file relies on operating-system file
+  permissions. SQLCipher-style encryption was evaluated and deferred: for a local-first app it
+  needs a documented key-management and recovery flow (password choice, forgotten-password =
+  total loss, backup migration) before it can be offered safely. Treat backup files accordingly.
 
 ## Releases
 

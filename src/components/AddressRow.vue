@@ -20,6 +20,17 @@ const emit = defineEmits<{
   favorite: [address: Address];
 }>();
 
+function onRowKeydown(event: KeyboardEvent): void {
+  // Nested controls (copy/favorite/QR buttons) handle their own activation;
+  // the row must not intercept Enter/Space targeted at them.
+  const target = event.target as HTMLElement;
+  if (target.closest("button, a, input, select, textarea, [role='button']")) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    emit("open", props.address);
+  }
+}
+
 const shown = computed(() => truncateMiddle(props.address.address, 17, 11));
 const visibleTags = computed(() => props.address.tags.slice(0, 2));
 const extraTags = computed(() => Math.max(0, props.address.tags.length - 2));
@@ -36,8 +47,7 @@ const network = computed(() => props.chain?.network || props.address.network || 
     :class="selected ? 'bg-accent-soft' : 'hover:bg-hover/60'"
     :style="selected ? { boxShadow: 'inset 2px 0 0 var(--accent)' } : undefined"
     @click="emit('open', address)"
-    @keydown.enter.prevent="emit('open', address)"
-    @keydown.space.prevent="emit('open', address)"
+    @keydown="onRowKeydown"
   >
     <td class="px-3 py-2.5 align-middle">
       <div class="flex min-w-0 items-center gap-2">
@@ -46,7 +56,7 @@ const network = computed(() => props.chain?.network || props.address.network || 
           <span class="block truncate text-[0.7rem] font-semibold leading-4 text-ink">{{
             symbol
           }}</span>
-          <span class="block truncate text-[0.58rem] leading-3 text-faint">{{ network }}</span>
+          <span class="block truncate text-[0.68rem] leading-3 text-faint">{{ network }}</span>
         </span>
       </div>
     </td>
@@ -75,10 +85,10 @@ const network = computed(() => props.chain?.network || props.address.network || 
         <span
           v-for="tag in visibleTags"
           :key="tag"
-          class="chip !h-[1.02rem] !px-1.5 !text-[0.54rem]"
+          class="chip !h-[1.02rem] !px-1.5 !text-[0.66rem]"
           >{{ tag }}</span
         >
-        <span v-if="extraTags > 0" class="text-[0.54rem] text-faint">+{{ extraTags }}</span>
+        <span v-if="extraTags > 0" class="text-[0.66rem] text-faint">+{{ extraTags }}</span>
       </div>
     </td>
 
@@ -92,7 +102,7 @@ const network = computed(() => props.chain?.network || props.address.network || 
 
     <td class="px-3 py-2.5 align-middle">
       <template v-if="address.memo">
-        <span class="block text-[0.52rem] font-semibold uppercase tracking-[0.09em] leading-3 text-faint">
+        <span class="block text-[0.64rem] font-semibold uppercase tracking-[0.09em] leading-3 text-faint">
           {{ memoLabel }}
         </span>
         <span class="mt-0.5 block truncate font-mono text-[0.65rem] leading-4 text-muted">{{

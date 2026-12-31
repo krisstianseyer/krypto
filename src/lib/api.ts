@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CustomChain } from "./chains";
+import { identityKey, isBuiltinChainId, type CustomChain } from "./chains";
 import type { UpdateStatus } from "./updater";
 
 export interface Address {
@@ -37,6 +37,7 @@ export interface AddressInput {
 export interface ImportResult {
   imported: number;
   skipped: number;
+  problems?: string[];
 }
 
 export interface RecentFile {
@@ -179,7 +180,7 @@ export const FONT_SCALE_OPTIONS = [
   { label: "X-Large", value: 1.25 },
 ] as const;
 
-export const isTauri = "__TAURI_INTERNALS__" in window;
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 export async function listAddresses(): Promise<Address[]> {
   if (isTauri) return invoke<Address[]>("list_addresses");
@@ -206,6 +207,30 @@ export async function importAddresses(entries: AddressInput[]): Promise<ImportRe
   return previewImport(entries);
 }
 
+/** Lossless full-backup restore: preserves ids, timestamps, and usage counts. */
+export async function restoreAddresses(entries: Address[]): Promise<ImportResult> {
+  if (isTauri) return invoke<ImportResult>("restore_addresses", { entries });
+  return previewRestore(entries);
+}
+
+/** JavaScript timers overflow above 2^31-1 ms (~24.8 days); schedule in chunks. */
+export const MAX_TIMEOUT_MS = 2_147_483_647;
+
+export function chunkedDelayMs(totalMs: number): number {
+  return Math.min(Math.max(Math.round(totalMs), 0), MAX_TIMEOUT_MS);
+}
+
+let settingsSaveChain: Promise<unknown> = Promise.resolve();
+
+export function serializeSettingsSave<T>(operation: () => Promise<T>): Promise<T> {
+  const run = settingsSaveChain.then(operation, operation);
+  settingsSaveChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export async function loadSettings(): Promise<Settings> {
   if (isTauri) {
     const stored = await invoke<Partial<Settings>>("load_settings");
@@ -222,9 +247,11 @@ export async function loadSettings(): Promise<Settings> {
 
 export async function saveSettings(settings: Settings): Promise<Settings> {
   const normalized = normalizeSettings(settings);
-  if (isTauri) return invoke<Settings>("save_settings", { settings: normalized });
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
-  return normalized;
+  return serializeSettingsSave(async () => {
+    if (isTauri) return invoke<Settings>("save_settings", { settings: normalized });
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
+    return normalized;
+  });
 }
 
 function normalizeSettings(settings: Settings): Settings {
@@ -244,7 +271,9 @@ function normalizeSettings(settings: Settings): Settings {
     palette: THEME_OPTIONS.some((option) => option.value === settings.palette)
       ? settings.palette
       : "folio",
-    customChains: Array.isArray(settings.customChains) ? settings.customChains : [],
+    customChains: (Array.isArray(settings.customChains) ? settings.customChains : []).filter(
+      (chain) => chain && typeof chain.id === "string" && !isBuiltinChainId(chain.id),
+    ),
   };
 }
 
@@ -264,48 +293,61 @@ export async function getDbInfo(): Promise<DbInfo> {
   };
 }
 
-export async function openDatabase(path: string): Promise<DbInfo> {
-  return invoke<DbInfo>("open_database", { path });
+/*
+ * File access model: native dialogs run in the Rust backend, which returns
+ * an opaque single-purpose grant token instead of a raw path. The frontend
+ * can never ask the backend to read or write an arbitrary path.
+ */
+export async function pickOpenDatabaseGrant(): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("pick_open_database");
 }
 
-export async function createDatabase(path: string): Promise<DbInfo> {
-  return invoke<DbInfo>("create_database", { path });
+export async function pickCreateDatabaseGrant(): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("pick_create_database");
 }
 
-export async function saveDatabaseAs(path: string): Promise<DbInfo> {
-  return invoke<DbInfo>("save_database_as", { path });
+export async function pickSaveDatabaseGrant(): Promise<string | null> {
+  if (!isTauri) return null;
+  return invoke<string | null>("pick_save_database");
+}
+
+export async function openDatabaseGrant(grant: string): Promise<DbInfo> {
+  return invoke<DbInfo>("open_database", { grant });
+}
+
+export async function openRecentDatabase(path: string): Promise<DbInfo> {
+  return invoke<DbInfo>("open_recent_database", { path });
+}
+
+export async function createDatabaseGrant(grant: string): Promise<DbInfo> {
+  return invoke<DbInfo>("create_database", { grant });
+}
+
+export async function saveDatabaseAsGrant(grant: string): Promise<DbInfo> {
+  return invoke<DbInfo>("save_database_as", { grant });
 }
 
 export async function showDatabaseInFolder(): Promise<void> {
   return invoke("show_database_in_folder");
 }
 
-export async function pickKryptoOpenPath(): Promise<string | null> {
+/** Pick a backup file and return its contents (desktop). Null = cancelled. */
+export async function pickAndReadBackup(): Promise<string | null> {
   if (!isTauri) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    filters: [{ name: "Krypto database", extensions: ["krypto"] }],
-  });
-  return typeof selected === "string" ? selected : null;
+  const grant = await invoke<string | null>("pick_open_backup");
+  if (!grant) return null;
+  return invoke<string>("read_text_file", { grant });
 }
 
-export async function pickKryptoCreatePath(defaultPath: string): Promise<string | null> {
-  if (!isTauri) return null;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  return save({
-    defaultPath,
-    filters: [{ name: "Krypto database", extensions: ["krypto"] }],
-  });
-}
-
-export async function readTextFile(path: string): Promise<string> {
-  return invoke<string>("read_text_file", { path });
-}
-
-export async function writeTextFile(path: string, content: string): Promise<void> {
-  return invoke("write_text_file", { path, content });
+/** Save-dialog + write in one backend-authorized step. False = cancelled. */
+export async function saveTextFileWithDialog(defaultName: string, content: string): Promise<boolean> {
+  if (!isTauri) return false;
+  const grant = await invoke<string | null>("pick_save_backup", { defaultName });
+  if (!grant) return false;
+  await invoke("write_text_file", { grant, content });
+  return true;
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -351,33 +393,7 @@ export async function openKoFi(): Promise<void> {
   await openExternal(KO_FI_URL);
 }
 
-export async function pickSavePath(defaultPath: string): Promise<string | null> {
-  if (!isTauri) return null;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  return save({ defaultPath, filters: fileFilters(defaultPath) });
-}
 
-export async function pickOpenPath(): Promise<string | null> {
-  if (!isTauri) return null;
-  const { open } = await import("@tauri-apps/plugin-dialog");
-  const selected = await open({
-    multiple: false,
-    directory: false,
-    filters: [
-      { name: "Krypto backup", extensions: ["json", "csv"] },
-      { name: "JSON", extensions: ["json"] },
-      { name: "CSV", extensions: ["csv"] },
-    ],
-  });
-  return typeof selected === "string" ? selected : null;
-}
-
-function fileFilters(defaultPath: string) {
-  if (defaultPath.toLowerCase().endsWith(".csv")) {
-    return [{ name: "CSV", extensions: ["csv"] }];
-  }
-  return [{ name: "JSON", extensions: ["json"] }];
-}
 
 export function relativeTime(iso: string | null): string {
   if (!iso) return "never";
@@ -455,6 +471,13 @@ function previewAddresses(): Address[] {
 function previewSave(input: AddressInput): Address {
   const entries = readPreview();
   const now = new Date().toISOString();
+  const key = identityKey(input.chainId, input.address, input.memo);
+  const clash = entries.find(
+    (entry) =>
+      entry.id !== input.id &&
+      identityKey(entry.chainId, entry.address, entry.memo) === key,
+  );
+  if (clash) throw new Error(`This address is already saved as “${clash.label}”.`);
   if (input.id) {
     const index = entries.findIndex((entry) => entry.id === input.id);
     if (index < 0) throw new Error("Address not found.");
@@ -493,12 +516,12 @@ function previewUse(id: string): Address | null {
 function previewImport(entries: AddressInput[]): ImportResult {
   const existing = readPreview();
   const keys = new Set(
-    existing.map((entry) => `${entry.chainId}:${entry.address.toLowerCase()}`),
+    existing.map((entry) => identityKey(entry.chainId, entry.address, entry.memo)),
   );
   let imported = 0;
   let skipped = 0;
   for (const entry of entries) {
-    const key = `${entry.chainId}:${entry.address.toLowerCase()}`;
+    const key = identityKey(entry.chainId, entry.address, entry.memo);
     if (keys.has(key)) {
       skipped += 1;
       continue;
@@ -513,6 +536,30 @@ function previewImport(entries: AddressInput[]): ImportResult {
       lastUsedAt: null,
       useCount: 0,
     });
+  }
+  writePreview(existing);
+  return { imported, skipped };
+}
+
+function previewRestore(entries: Address[]): ImportResult {
+  const existing = readPreview();
+  const ids = new Set(existing.map((entry) => entry.id));
+  const keys = new Set(
+    existing.map((entry) => identityKey(entry.chainId, entry.address, entry.memo)),
+  );
+  let imported = 0;
+  let skipped = 0;
+  for (const entry of entries) {
+    const key = identityKey(entry.chainId, entry.address, entry.memo);
+    if (keys.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    keys.add(key);
+    const restored: Address = { ...entry, id: ids.has(entry.id) ? crypto.randomUUID() : entry.id };
+    ids.add(restored.id);
+    imported += 1;
+    existing.unshift(restored);
   }
   writePreview(existing);
   return { imported, skipped };
